@@ -20,7 +20,8 @@ frontend/.vite/
 npm-debug.log*
 
 # ---------- 运行时数据 ----------
-data/
+# 只排除根目录的 data/：写成 data/ 会把 ai-service/tests/data/（评测用的测试文档）也排除掉
+/data/
 *.pid
 
 # ---------- IDE / 系统 ----------

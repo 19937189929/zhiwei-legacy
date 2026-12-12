@@ -33,10 +33,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: ai-service/requirements.txt
+          cache-dependency-path: |
+            ai-service/requirements.txt
+            ai-service/requirements-ocr.txt
       - name: 安装依赖
         working-directory: ai-service
-        run: pip install -r requirements.txt
+        # 与镜像一致：OCR 依赖也装上，扫描件和加密 PDF 的测试要用到
+        run: pip install -r requirements.txt -r requirements-ocr.txt
       - name: 单元测试
         working-directory: ai-service
         run: python -m pytest -q
