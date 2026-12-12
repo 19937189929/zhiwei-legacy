@@ -1,0 +1,83 @@
+# 知微 · 告警规则。阈值按单机演示规模设定，生产环境按实际流量调整。
+# 告警在 Prometheus 的 Alerts 页面查看；需要推送到钉钉 / 企业微信时再加 Alertmanager。
+groups:
+  - name: zhiwei-availability
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} / {{ $labels.instance }} 无法抓取指标"
+          description: "实例停止或卡死超过 1 分钟。先看 ./start.sh logs <服务名>。"
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / sum by (application) (rate(http_server_requests_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.application }} 5xx 比例超过 5%"
+
+      - alert: SlowApi
+        expr: |
+          histogram_quantile(0.95, sum by (application, le) (
+            rate(http_server_requests_seconds_bucket{uri!~".*/stream|/actuator.*"}[5m]))) > 2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.application }} 接口 P95 超过 2 秒（不含流式对话）"
+
+      - alert: CircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{state="open"} == 1
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.application }} 的熔断器 {{ $labels.name }} 已打开"
+          description: "下游服务持续失败，调用被熔断降级。"
+
+  - name: zhiwei-resources
+    rules:
+      - alert: JvmHeapHigh
+        expr: |
+          sum by (application) (jvm_memory_used_bytes{area="heap"})
+            / sum by (application) (jvm_memory_max_bytes{area="heap"}) > 0.9
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.application }} 堆内存使用超过 90%"
+          description: "持续高位会触发频繁 GC 或 OOM（容器开了 ExitOnOutOfMemoryError，会直接重启）。可调大 JAVA_MEM_LIMIT。"
+
+      - alert: DbPoolExhausted
+        expr: hikaricp_connections_pending > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.application }} 数据库连接池有请求在排队"
+          description: "开启虚拟线程后，并发上限由连接池决定；持续排队说明连接池偏小或有慢 SQL。"
+
+  - name: zhiwei-pipeline
+    rules:
+      - alert: DeadLetterBacklog
+        expr: rabbitmq_detailed_queue_messages_ready{queue=~".*dead.*|.*failed.*"} > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "死信 / 消费失败队列 {{ $labels.queue }} 有 {{ $value }} 条消息"
+          description: "解析或消费失败的消息需要人工处理，见运维手册 §12.5。"
+
+      - alert: QueueBacklog
+        expr: rabbitmq_detailed_queue_messages_ready{queue!~".*dead.*|.*failed.*|.*retry.*"} > 100
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "队列 {{ $labels.queue }} 积压 {{ $value }} 条"
+
+      - alert: RerankFallbackFrequent
+        expr: rate(zhiwei_ai_rerank_fallback_total[10m]) > 0.1
+        for: 10m
+        labels: { severity: info }
+        annotations:
+          summary: "远程重排频繁失败，已退回本地重排"
+          description: "检查 RERANK_BASE_URL 对应的服务是否可用；回答仍正常，只是排序精度下降。"

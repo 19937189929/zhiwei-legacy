@@ -1,0 +1,98 @@
+# 网关：前端的唯一入口。负责请求 ID、限流、JWT 鉴权、按路径路由到各业务服务。
+# 基于 Spring Cloud Gateway（WebFlux），不能引入 spring-boot-starter-web。
+#
+# 本文件只保留"跟着代码一起发布"的配置：端口、服务名、Nacos 连接、路由表（路径与各服务的 Controller 对应）。
+# 跨域、熔断参数、Redis 地址、JWT 密钥等按环境区分的配置都在 Nacos 配置中心（deploy/nacos/<环境>/）。
+server:
+  port: 8090
+  # 优雅停机：等进行中的请求（包括转发中的 SSE 流）结束再退出
+  shutdown: graceful
+
+spring:
+  application:
+    name: zhiwei-gateway
+  config:
+    # 网关不导入业务服务共用的 zhiwei-service-common.yaml（没有数据库与 MQ）
+    import:
+      - nacos:zhiwei-common.yaml
+      - nacos:zhiwei-gateway.yaml
+  cloud:
+    nacos:
+      server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+      # Nacos 开启鉴权时填写；未开启时留空
+      username: ${NACOS_USERNAME:}
+      password: ${NACOS_PASSWORD:}
+      discovery:
+        # 网关必须与业务服务注册在同一命名空间，否则 lb:// 找不到实例
+        namespace: ${NACOS_NAMESPACE:zhiwei-dev}
+        # Nacos 暂时不可用时照常启动（默认 fail-fast 会让整个服务启动失败）：注册请求由 Nacos 客户端缓存，
+        # 连上后自动补注册；配置从本地快照读取（/app/nacos，见 deploy/backend-entrypoint.sh）
+        fail-fast: false
+        # 启动时先用本地缓存的服务列表，Nacos 不可用期间也能调用其他服务
+        naming-load-cache-at-start: true
+      config:
+        namespace: ${NACOS_NAMESPACE:zhiwei-dev}
+        group: DEFAULT_GROUP
+        file-extension: yaml
+    gateway:
+      # Spring Cloud Gateway 5 起前缀改为 spring.cloud.gateway.server.webflux；
+      # 旧前缀 spring.cloud.gateway.routes 不会报错，但会被静默忽略，所有路由都会丢失
+      server:
+        webflux:
+          discovery:
+            locator:
+              # 关闭"按服务名自动生成路由"：否则 /zhiwei-user/internal/** 这类路径可以绕过下面的显式路由直达内部接口。
+              # 这是安全边界，留在代码里，不放进配置中心
+              enabled: false
+          # 路由表：按路径前缀转发；lb:// 表示从 Nacos 取实例并做客户端负载均衡。
+          # 路径原样转发，不做 StripPrefix，所以下游 Controller 的路径就是 /api/... 完整路径
+          routes:
+            - id: user
+              uri: lb://zhiwei-user
+              predicates:
+                - Path=/api/auth/**,/api/users/**,/api/notifications/**,/api/quota/**,/api/system/**
+              filters:
+                # 路由级熔断：5xx 与超时计入失败率，熔断打开后直接走降级接口，不再转发
+                - name: CircuitBreaker
+                  args:
+                    name: userService
+                    fallbackUri: forward:/fallback/zhiwei-user
+                    statusCodes: [500, 502, 503, 504]
+            - id: knowledge
+              uri: lb://zhiwei-knowledge
+              predicates:
+                - Path=/api/knowledge/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: knowledgeService
+                    fallbackUri: forward:/fallback/zhiwei-knowledge
+                    statusCodes: [500, 502, 503, 504]
+            # /api/chat/stream 是 SSE 长连接，必须放在 chat 路由之前单独声明，且不套熔断：
+            # 熔断器的 TimeLimiter 会把持续几分钟的流在超时点直接掐断。流式接口的保护在对话服务内部
+            # （AI 服务熔断、并发舱壁、额度预占），网关只做限流
+            - id: chat-stream
+              uri: lb://zhiwei-chat
+              predicates:
+                - Path=/api/chat/stream
+            - id: chat
+              uri: lb://zhiwei-chat
+              predicates:
+                - Path=/api/chat/**,/api/conversations/**,/api/feedback/**,/api/usage/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: chatService
+                    fallbackUri: forward:/fallback/zhiwei-chat
+                    statusCodes: [500, 502, 503, 504]
+            # 网关只验 JWT；运营接口的权限由运营服务各 Controller 的 @RequirePermission 按授权快照校验
+            - id: admin
+              uri: lb://zhiwei-admin
+              predicates:
+                - Path=/api/admin/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: adminService
+                    fallbackUri: forward:/fallback/zhiwei-admin
+                    statusCodes: [500, 502, 503, 504]

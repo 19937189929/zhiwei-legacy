@@ -1,0 +1,43 @@
+# Data ID: zhiwei-chat.yaml    Group: DEFAULT_GROUP    命名空间: zhiwei-dev（开发环境）
+# 对话服务：会话、消息、SSE 流式对话、额度预占与结算、反馈、用量统计。
+
+# 完整性标记：服务启动时检查导入的每一份配置都带着自己的标记，缺了直接启动失败并写明缺哪一份。不要删
+zhiwei:
+  config-loaded:
+    zhiwei-chat: true
+
+spring:
+  datasource:
+    hikari:
+      # 对话服务的数据库操作集中在提问开始和收尾，连接持有时间短，12 个足够
+      maximum-pool-size: 12
+  rabbitmq:
+    listener:
+      simple:
+        prefetch: 5
+
+agent:
+  ai:
+    # Python ai-service 在 Nacos 中的服务名；@LoadBalanced WebClient 按服务名寻址、轮询健康实例。
+    # 不要写成固定 IP：容器里 AI 服务的地址由 Nacos 发现
+    base-url: ${AI_SERVICE_URL:http://zhiwei-ai}
+  chat:
+    # 并发舱壁：单实例同时进行的流式回答上限、单用户同时进行的回答上限
+    max-concurrent-streams: 200
+    max-streams-per-user: 2
+  # 按用户的提问频率（Redis 集群级令牌桶，多实例共享计数）：6 次突发、每 10 秒补 1 次。支持热更新
+  rate-limit:
+    chat-user:
+      capacity: 6
+      refill-per-second: 0.1
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      # 到 Python 的 SSE 流：一次回答持续几十秒是正常的，不能按慢调用熔断；只统计连接失败与 5xx
+      ai-service:
+        base-config: default
+        slow-call-rate-threshold: 100
+        slow-call-duration-threshold: 300s
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 20s

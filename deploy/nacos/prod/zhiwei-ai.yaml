@@ -1,0 +1,37 @@
+# Data ID: zhiwei-ai.yaml    Group: DEFAULT_GROUP    命名空间: zhiwei-prod（生产环境）
+# Python AI 服务的可调参数。键名就是 ai-service/app/core/config.py 里 Settings 的字段名。
+#
+# 优先级：环境变量 > ai-service/.env > 本配置 > 代码默认值。
+# 不放在这里的：密钥（INTERNAL_TOKEN、RERANK_API_KEY）、连接地址（Milvus、RabbitMQ、Nacos 自身、RERANK_BASE_URL），
+# 它们由部署环境注入。大模型不在部署配置里：每家企业在控制台「Agent 配置」里接入自己的模型。
+# AI 服务只在启动时读取本配置，改完需要重启 AI 服务。
+
+log_level: INFO
+
+# 切块：改了之后已就绪的文档需要重新切片（docker exec zhiwei-ai python -m app.rechunk）
+chunk_size: 700
+chunk_overlap: 100
+# 切分策略：structure（默认）识别章节结构、按节切分、每片带章节路径，PDF 先清洗页眉页脚和目录；
+# legacy 是旧的按字数切分，仅用于回退
+chunk_strategy: structure
+
+# 检索与重排
+retrieval_top_k: 6
+rerank_enabled: true
+rerank_candidates: 30
+rerank_timeout_seconds: 5
+
+# 生成
+llm_timeout_seconds: 120
+# 带工具的那一轮模型调用超过几秒还没有输出，就并行起快路径（关键词路由执行工具 + 不带工具生成），
+# 谁先出字用谁（中转站拥堵时带工具的请求可能排队几十秒）；0 表示不对冲
+llm_tool_patience_seconds: 10
+max_context_chars: 9000
+max_history_messages: 10
+
+# 调用 Java 与 Agent 工具
+java_timeout_seconds: 30
+tool_timeout_seconds: 5
+
+# 检索库对账间隔（秒），0 关闭
+index_reconcile_interval_seconds: 3600

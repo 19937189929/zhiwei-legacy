@@ -1,0 +1,13 @@
+# Milvus 覆盖配置（挂载为 /milvus/configs/user.yaml，只写与默认值不同的项）
+# 对象存储复用项目已有的 MinIO，单独放在 milvus bucket 里，与文档原文件互不干扰。
+# MinIO 的账号密码不写在这里：由 docker-compose.yml 通过环境变量 MINIO_ACCESS_KEY_ID / MINIO_SECRET_ACCESS_KEY
+# 传入，与 MinIO 根账号共用 .env 里的同一组变量，改密码时不会两边不一致。
+minio:
+  bucketName: milvus
+  rootPath: files
+  useSSL: false
+
+common:
+  # 单机演示环境关闭鉴权；生产环境应开启并为 ai-service 单独建账号
+  security:
+    authorizationEnabled: false

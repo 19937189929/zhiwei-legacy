@@ -1,0 +1,31 @@
+Git 使用指南（研发中心内部）
+
+一、首次配置
+1. 设置用户名和公司邮箱：
+   git config --global user.name "张伟"
+   git config --global user.email "zhangwei@yunfan-tech.cn"
+2. 生成 SSH 密钥并添加到公司 GitLab（git.yunfan-tech.cn）的个人设置中：
+   ssh-keygen -t ed25519 -C "zhangwei@yunfan-tech.cn"
+3. 提交时必须使用公司邮箱，否则 CI 会拒绝合并请求。
+
+二、日常工作流
+1. 从 main 拉出功能分支：git switch -c feature/YF-1234-alarm-filter
+2. 小步提交，每个提交只做一件事。
+3. 提交前先执行 git pull --rebase origin main，保持分支与主干同步。
+4. 推送并创建合并请求：git push -u origin feature/YF-1234-alarm-filter
+5. 合并请求通过后使用"压缩合并（Squash）"，合并后删除功能分支。
+
+三、常见问题
+问：提交了错误的文件怎么办？
+答：还没推送时用 git reset --soft HEAD~1 撤回最近一次提交；已经推送的，新建一个提交修正，不要强制推送到共享分支。
+
+问：不小心把密码或密钥提交了怎么办？
+答：立即联系 IT 部轮换该密码或密钥，然后再清理提交历史。仅删除文件不够，历史中仍然存在。
+
+问：合并冲突怎么解决？
+答：执行 git pull --rebase origin main，按提示逐个解决冲突文件，git add 后执行 git rebase --continue。解决不了的找模块负责人一起处理。
+
+四、禁止事项
+- 禁止向 main、release/* 分支强制推送（force push）。
+- 禁止提交超过 10MB 的二进制文件，大文件使用 Git LFS。
+- 禁止在仓库中保存任何密码、令牌、私钥和客户数据。

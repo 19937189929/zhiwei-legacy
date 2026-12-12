@@ -1,0 +1,203 @@
+/* =====================================================================
+ * 全站动效层：只用 transform / opacity，不引起重排。
+ * 页面级进场由 AppShell 的 pageVariants 负责，这里补充"页面里面"的节奏：
+ * 卡片错峰浮现、表格行逐行进场、悬停抬起、按下回弹、主按钮光泽。
+ * 系统开启"减少动态效果"时全部关闭（base.css 的 prefers-reduced-motion 兜底所有时长）。
+ * ===================================================================== */
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes number-pop {
+  0% {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+  }
+}
+
+/* ---------------- 内容区直系卡片：错峰浮现 ---------------- */
+.content > .card,
+.content > div > .card,
+.content > section > .card {
+  animation: rise-in 520ms var(--e-spring) both;
+}
+
+.content > :nth-child(2) .card,
+.content > .card:nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.content > :nth-child(3) .card,
+.content > .card:nth-child(3) {
+  animation-delay: 90ms;
+}
+
+.content > :nth-child(4) .card,
+.content > .card:nth-child(4) {
+  animation-delay: 140ms;
+}
+
+/* 没有用 framer-motion 错峰的网格（统计卡、知识库卡已由 listVariants 驱动），最多错峰 7 个 */
+:is(.tenant-grid, .stat-grid--static) > * {
+  animation: rise-in 520ms var(--e-spring) both;
+}
+
+:is(.tenant-grid, .stat-grid--static) > :nth-child(2) { animation-delay: 50ms; }
+:is(.tenant-grid, .stat-grid--static) > :nth-child(3) { animation-delay: 100ms; }
+:is(.tenant-grid, .stat-grid--static) > :nth-child(4) { animation-delay: 150ms; }
+:is(.tenant-grid, .stat-grid--static) > :nth-child(5) { animation-delay: 200ms; }
+:is(.tenant-grid, .stat-grid--static) > :nth-child(6) { animation-delay: 250ms; }
+:is(.tenant-grid, .stat-grid--static) > :nth-child(n + 7) { animation-delay: 300ms; }
+
+/* framer-motion 已经在做错峰的网格不要重复动画 */
+:is(.stat-grid, .kpi-grid, .package-grid, .kb-grid)[style*="opacity"] > * {
+  animation: none;
+}
+
+/* ---------------- 表格：逐行进场 ---------------- */
+.table tbody tr {
+  animation: row-in 420ms var(--e-out) both;
+}
+
+.table tbody tr:nth-child(2) { animation-delay: 25ms; }
+.table tbody tr:nth-child(3) { animation-delay: 50ms; }
+.table tbody tr:nth-child(4) { animation-delay: 75ms; }
+.table tbody tr:nth-child(5) { animation-delay: 100ms; }
+.table tbody tr:nth-child(6) { animation-delay: 125ms; }
+.table tbody tr:nth-child(7) { animation-delay: 150ms; }
+.table tbody tr:nth-child(8) { animation-delay: 175ms; }
+.table tbody tr:nth-child(n + 9) { animation-delay: 200ms; }
+
+/* 行悬停：左侧出现主色细条 */
+.table tbody tr td:first-child {
+  position: relative;
+}
+
+.table tbody tr td:first-child::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--jade);
+  opacity: 0;
+  transform: scaleY(0.3);
+  transition: opacity var(--d-micro) var(--e-out), transform var(--d-element) var(--e-spring);
+}
+
+.table tbody tr:hover td:first-child::before {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---------------- 卡片悬停 ---------------- */
+.stat,
+.package-card,
+.kb-card,
+.tenant-card,
+.feedback-card {
+  transition: transform var(--d-element) var(--e-spring), box-shadow var(--d-element) var(--e-out);
+}
+
+.stat:hover,
+.package-card:hover,
+.tenant-card:hover,
+.feedback-card:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-2), inset 0 0 0 1px var(--line-2);
+}
+
+/* 统计数字出现时轻微弹跳 */
+.stat__value,
+.kpi__value {
+  animation: number-pop 640ms var(--e-spring) both;
+  animation-delay: 120ms;
+}
+
+/* ---------------- 按钮：按下回弹（主按钮光泽见 components.css） ---------------- */
+.btn {
+  transition: background var(--d-micro) var(--e-out), color var(--d-micro) var(--e-out),
+    box-shadow var(--d-element) var(--e-out), border-color var(--d-micro) var(--e-out),
+    transform 220ms var(--e-spring);
+}
+
+.btn:not(:disabled):active {
+  transform: scale(0.965);
+}
+
+/* ---------------- 输入框聚焦 ---------------- */
+.input,
+.select-trigger,
+.textarea {
+  transition: border-color var(--d-micro) var(--e-out), box-shadow var(--d-element) var(--e-out), background var(--d-micro) var(--e-out);
+}
+
+/* ---------------- 侧栏菜单项：悬停时图标轻推 ---------------- */
+.nav-item svg,
+.sidebar a svg {
+  transition: transform 260ms var(--e-spring), color var(--d-micro) var(--e-out);
+}
+
+.nav-item:hover svg,
+.sidebar a:hover svg {
+  transform: translateX(2px) scale(1.06);
+}
+
+/* ---------------- 下拉选项：高亮项轻推 ---------------- */
+.select-item,
+.menu-item {
+  transition: background var(--d-micro) var(--e-out), color var(--d-micro) var(--e-out), padding-left 200ms var(--e-spring);
+}
+
+.select-item[data-highlighted],
+.menu-item[data-highlighted] {
+  padding-left: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .content > .card,
+  .content > div > .card,
+  .content > section > .card,
+  :is(.tenant-grid, .stat-grid--static) > *,
+  .table tbody tr,
+  .stat__value,
+  .kpi__value {
+    animation: none !important;
+  }
+
+  .stat:hover,
+  .package-card:hover,
+  .tenant-card:hover,
+  .feedback-card:hover,
+  .btn:active {
+    transform: none !important;
+  }
+}

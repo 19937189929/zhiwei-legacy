@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  user_quota 的原子更新（简单的按用户查询、改上限在 QuotaService 里用 Lambda 条件构造器）。
+  记账与存储用量都依赖单条 UPDATE 的原子性：先 SELECT 再 UPDATE 在并发下会丢失更新。
+-->
+<mapper namespace="com.zhiwei.agent.user.mapper.UserQuotaMapper">
+
+    <!--
+      跨月重置 + 累加。
+      MySQL 的单表 UPDATE 按书写顺序给 SET 中的列赋值，所以计算 used_tokens 时读到的仍是旧的 period，
+      这两行的顺序不能调换：先算 used_tokens，再把 period 改成本月。
+    -->
+    <update id="deduct">
+        UPDATE user_quota
+        SET used_tokens = IF(period = #{period}, used_tokens + #{tokens}, #{tokens}),
+            period      = #{period},
+            updated_at  = NOW()
+        WHERE user_id = #{userId}
+    </update>
+
+    <!-- 存储用量增减。GREATEST(0, ...) 防止重复删除把计数减成负数。 -->
+    <update id="addStorage">
+        UPDATE user_quota
+        SET used_storage_bytes = GREATEST(0, used_storage_bytes + #{delta}),
+            updated_at         = NOW()
+        WHERE user_id = #{userId}
+    </update>
+
+    <!--
+      条件里带"已用 + 本次 &lt;= 上限"，判断与累加在同一条语句内完成，
+      并发上传不会出现各自判断通过后一起超限。
+    -->
+    <update id="reserveStorage">
+        UPDATE user_quota
+        SET used_storage_bytes = used_storage_bytes + #{bytes},
+            updated_at         = NOW()
+        WHERE user_id = #{userId}
+          AND (storage_limit_bytes IS NULL OR used_storage_bytes + #{bytes} <![CDATA[<=]]> storage_limit_bytes)
+    </update>
+
+
+
+
+
+
+</mapper>

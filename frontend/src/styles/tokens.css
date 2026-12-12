@@ -1,0 +1,89 @@
+/*
+ * 知微设计 token
+ * 色彩取自中国传统色：天青（底）、黛（墨）、松石青（主色）、藤黄（高亮）、胭脂（警示）。
+ * 主题意象是"镜片"——见微知著：把散落的文档聚焦成答案。
+ */
+:root {
+  /* 底色与表面 */
+  --bg: #eaf1ee;
+  --bg-deep: #dde8e4;
+  --surface: #ffffff;
+  --surface-2: #f6faf8;
+  --surface-3: #eef4f2;
+
+  /* 墨色层级 */
+  --ink: #13212b;
+  --ink-2: #44535e;
+  --ink-3: #7f8f99;
+  --ink-4: #a9b6bd;
+
+  /* 线 */
+  --line: #dbe5e1;
+  --line-2: #c6d4cf;
+
+  /* 主色：松石青 */
+  --jade: #1b6d65;
+  --jade-strong: #12524c;
+  --jade-soft: #d3ebe5;
+  --jade-mist: #ecf6f3;
+
+  /* 高亮：藤黄，只用于"被聚焦的东西"：引用、当前项、关键数字 */
+  --amber: #f0a72c;
+  --amber-soft: #fcecc9;
+  --amber-ink: #7a4f06;
+
+  /* 状态 */
+  --rouge: #d2425a;
+  --rouge-soft: #fbe2e6;
+  --slate: #3f5d78;
+  --slate-soft: #dfe7ef;
+
+  /* 夜色：运营后台与登录页 */
+  --night: #0f1b22;
+  --night-2: #15252e;
+  --night-3: #1d313b;
+  --night-line: #26404b;
+  --night-ink: #e6eeeb;
+  --night-ink-2: #93a7ae;
+
+  /* 字体 */
+  --font-display: "Bricolage Grotesque Variable", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  --font-body: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-read: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "SimSun", serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  /* 字号：最大 96px / 正文 14.5px ≈ 6.6:1 */
+  --t-giant: clamp(64px, 7vw, 96px);
+  --t-hero: clamp(36px, 4vw, 52px);
+  --t-h1: 30px;
+  --t-h2: 21px;
+  --t-h3: 16px;
+  --t-body: 14.5px;
+  --t-small: 13px;
+  --t-micro: 11.5px;
+
+  /* 圆角按层级区分，不全站同值 */
+  --r-xs: 6px;
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 22px;
+  --r-xl: 30px;
+  --r-pill: 999px;
+
+  /* 阴影：大范围低透明度，模拟纸面浮起，不用默认 shadow-md */
+  --shadow-1: 0 1px 0 rgba(19, 33, 43, 0.04), 0 10px 28px -18px rgba(19, 33, 43, 0.28);
+  --shadow-2: 0 1px 0 rgba(19, 33, 43, 0.04), 0 22px 48px -24px rgba(19, 33, 43, 0.34);
+  --shadow-3: 0 30px 80px -30px rgba(15, 27, 34, 0.5);
+  --ring: 0 0 0 3px rgba(27, 109, 101, 0.22);
+
+  --sidebar: 252px;
+  --sidebar-mini: 84px;
+  --topbar: 68px;
+
+  --d-micro: 140ms;
+  --d-element: 240ms;
+  --d-scene: 600ms;
+  --e-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --e-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --e-spring: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1);
+}

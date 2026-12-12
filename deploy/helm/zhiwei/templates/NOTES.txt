@@ -1,0 +1,23 @@
+知微已部署到命名空间 {{ .Release.Namespace }}。
+
+1. 等待全部 Pod 就绪（首次约 3~5 分钟，中间件先启动，应用的 initContainer 会等它们）：
+   kubectl -n {{ .Release.Namespace }} get pods -w
+
+2. 访问：
+{{- if .Values.ingress.enabled }}
+   {{ .Values.publicUrl }}（Ingress 主机名 {{ .Values.ingress.host }}，需要把域名解析到 Ingress Controller）
+{{- else }}
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "zhiwei.fullname" . }}-web 8686:80
+   然后打开 http://localhost:8686（此时 publicUrl 应设为 http://localhost:8686，否则文档下载链接签名不匹配）
+{{- end }}
+
+3. 平台超管：企业编码 zhiwei，用户名 admin，密码为 secrets.adminPassword（默认 Admin@123456，请立即修改）。
+{{- if .Values.demo.enabled }}
+   演示数据由 Job {{ include "zhiwei.fullname" . }}-seed 生成（约 7 分钟），演示账号见 docs/demo-data.md。
+{{- end }}
+
+4. MCP 接入地址：{{ .Values.publicUrl }}/mcp（在个人中心生成访问令牌）。
+{{- if eq .Values.secrets.jwtSecret "zhiwei-local-dev-secret-change-me-0123456789abcdef" }}
+
+警告：secrets.jwtSecret 仍是默认值，任何人都能伪造登录令牌。生产环境请用 --set secrets.jwtSecret=$(openssl rand -hex 32) 重新安装。
+{{- end }}

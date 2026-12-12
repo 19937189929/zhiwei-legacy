@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- export_task 的自定义 SQL。 -->
+<mapper namespace="com.zhiwei.agent.admin.mapper.ExportTaskMapper">
+
+    <!--
+      原子领取：把"判断是否 PENDING"和"改成 RUNNING"放进同一条 UPDATE。
+      消费者被重复投递、或多实例同时消费时，只有一条 UPDATE 能命中 status = 'PENDING'，其余返回 0，
+      从根上避免同一任务生成两份文件。
+    -->
+    <update id="claim">
+        UPDATE export_task
+        SET status = 'RUNNING'
+        WHERE id = #{id} AND status = 'PENDING'
+    </update>
+
+</mapper>

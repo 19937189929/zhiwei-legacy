@@ -1,0 +1,45 @@
+# Data ID: zhiwei-admin.yaml    Group: DEFAULT_GROUP    命名空间: zhiwei-test（测试环境）
+# 运营后台服务：看板、用户运营、文档运维、反馈处理、Agent 配置、导出与审计。
+
+# 完整性标记：服务启动时检查导入的每一份配置都带着自己的标记，缺了直接启动失败并写明缺哪一份。不要删
+zhiwei:
+  config-loaded:
+    zhiwei-admin: true
+
+spring:
+  datasource:
+    hikari:
+      # 运营后台访问量小，自己的表也只有三张，8 个连接足够
+      maximum-pool-size: 8
+  data:
+    redis:
+      lettuce:
+        pool:
+          # 看板缓存、导出次数限制、分布式任务去重，用量小
+          max-active: 8
+          max-idle: 4
+          min-idle: 1
+  rabbitmq:
+    listener:
+      simple:
+        # 导出任务耗时长，每个消费者一次只取一条，处理完再取下一条
+        prefetch: 1
+
+agent:
+  ai:
+    # 保存 Agent 配置后，按这个服务名从 Nacos 找到 AI 服务的全部实例，逐个推送到 /v1/config
+    service-id: zhiwei-ai
+  export:
+    # 每个管理员每天的导出次数上限；测试环境放宽，便于反复验证导出功能
+    daily-limit: 50
+  storage:
+    # 导出 CSV 存在 MinIO 的 exports/ 前缀下
+    enabled: true
+    endpoint: ${MINIO_ENDPOINT}
+    # 浏览器访问 MinIO 的地址（预签名 URL 用它签名），必须是用户能访问到的对外地址
+    public-endpoint: ${MINIO_PUBLIC_ENDPOINT}
+    region: us-east-1
+    access-key: ${MINIO_ACCESS_KEY}
+    secret-key: ${MINIO_SECRET_KEY}
+    bucket: zhiwei
+    presign-minutes: 10

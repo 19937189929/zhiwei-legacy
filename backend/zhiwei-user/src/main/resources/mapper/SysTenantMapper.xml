@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 平台级租户查询（mapper 方法上已关闭租户拦截）。 -->
+<mapper namespace="com.zhiwei.agent.user.mapper.SysTenantMapper">
+
+    <select id="pageTenants" resultType="com.zhiwei.agent.user.mapper.row.TenantRow">
+        SELECT t.id, t.code, t.name, t.status, t.expire_at,
+               t.contact_name, t.contact_phone, t.allow_register, t.created_at,
+               COALESCE(c.cnt, 0) AS user_count
+        FROM sys_tenant t
+        LEFT JOIN (
+            SELECT u.tenant_id, COUNT(*) AS cnt FROM sys_user u WHERE u.deleted = 0 GROUP BY u.tenant_id
+        ) c ON c.tenant_id = t.id
+        WHERE t.deleted = 0
+        <if test="keyword != null and keyword != ''">
+            AND (t.code LIKE CONCAT('%', #{keyword}, '%') OR t.name LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        ORDER BY t.id
+    </select>
+
+    <!-- 租户行锁：把同一企业内"先检查再写入"的操作串行化——
+         部门额度分配（同级额度之和不能超过上级、企业总额度不能低于已分配的部门额度）、"不能停用最后一个管理员"。
+         否则两个请求并发时各自通过检查，合起来就越过了规则（两个管理员互相停用，企业里一个管理员都不剩） -->
+    <select id="lockForUpdate" resultType="java.lang.Long">
+        SELECT id FROM sys_tenant WHERE id = #{id} FOR UPDATE
+    </select>
+
+</mapper>

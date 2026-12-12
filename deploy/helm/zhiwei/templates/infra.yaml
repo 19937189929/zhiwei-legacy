@@ -1,0 +1,453 @@
+{{- /*
+内置中间件：每个组件一个单副本 StatefulSet + 一个 Service + 一个 PVC 模板。
+适合试用与测试环境；生产环境建议把 infra.<组件>.enabled 设为 false，接入云厂商的托管服务或已有集群。
+各组件的启动参数与 docker-compose.yml 保持一致。
+*/ -}}
+{{- $root := . }}
+{{- $fullname := include "zhiwei.fullname" . }}
+{{- $secret := include "zhiwei.secretName" . }}
+
+{{- /* ---------------------------------------------------------------- MySQL */ -}}
+{{- if .Values.infra.mysql.enabled }}
+{{- $c := "mysql" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  ports: [{ name: mysql, port: 3306 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      containers:
+        - name: mysql
+          image: {{ .Values.infra.mysql.image }}
+          args: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--default-time-zone=+08:00"]
+          env:
+            - { name: MYSQL_DATABASE, value: zhiwei_agent }
+            - { name: TZ, value: {{ .Values.global.timezone | quote }} }
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MYSQL_ROOT_PASSWORD" "key" "MYSQL_PASSWORD") | nindent 12 }}
+          ports: [{ containerPort: 3306 }]
+          readinessProbe:
+            exec: { command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\""] }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources: {{- toYaml .Values.infra.mysql.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/mysql }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d }
+            - { name: upgrade, mountPath: /docker-entrypoint-upgrade }
+      volumes:
+        # 02-apply-upgrades.sh 需要可执行权限
+        - name: init
+          configMap: { name: {{ $fullname }}-mysql-init, defaultMode: 0755 }
+        - name: upgrade
+          configMap: { name: {{ $fullname }}-mysql-upgrade }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.mysql.storage }} } }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- Redis */ -}}
+{{- if .Values.infra.redis.enabled }}
+{{- $c := "redis" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  ports: [{ name: redis, port: 6379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      containers:
+        - name: redis
+          image: {{ .Values.infra.redis.image }}
+          # 与 compose 一致：AOF 每秒刷盘、noeviction（吊销点、登录锁、额度预占都带 TTL，不能被淘汰）
+          command: ["sh", "-c", "exec redis-server --requirepass \"$REDIS_PASSWORD\" --appendonly yes --appendfsync everysec --maxmemory 512mb --maxmemory-policy noeviction"]
+          env:
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "REDIS_PASSWORD" "key" "REDIS_PASSWORD") | nindent 12 }}
+          ports: [{ containerPort: 6379 }]
+          readinessProbe:
+            exec: { command: ["sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"] }
+            periodSeconds: 10
+          resources: {{- toYaml .Values.infra.redis.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.redis.storage }} } }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- RabbitMQ */ -}}
+{{- if .Values.infra.rabbitmq.enabled }}
+{{- $c := "rabbitmq" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  ports:
+    - { name: amqp, port: 5672 }
+    - { name: metrics, port: 15692 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      # StatefulSet 的 Pod 名固定（xxx-rabbitmq-0），节点名 rabbit@<主机名> 不会变，持久化队列不会"丢失"
+      containers:
+        - name: rabbitmq
+          image: {{ .Values.infra.rabbitmq.image }}
+          env:
+            - { name: TZ, value: {{ .Values.global.timezone | quote }} }
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "RABBITMQ_DEFAULT_USER" "key" "RABBITMQ_USER") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "RABBITMQ_DEFAULT_PASS" "key" "RABBITMQ_PASSWORD") | nindent 12 }}
+          ports: [{ containerPort: 5672 }, { containerPort: 15692 }]
+          readinessProbe:
+            exec: { command: ["rabbitmq-diagnostics", "-q", "ping"] }
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 10
+          resources: {{- toYaml .Values.infra.rabbitmq.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /var/lib/rabbitmq }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.rabbitmq.storage }} } }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- Elasticsearch */ -}}
+{{- if .Values.infra.elasticsearch.enabled }}
+{{- $c := "elasticsearch" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  ports: [{ name: http, port: 9200 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      securityContext: { fsGroup: 1000 }
+      containers:
+        - name: elasticsearch
+          image: {{ .Values.infra.elasticsearch.image | default (printf "%s/elasticsearch:9.2.8-ik" .Values.global.imageRegistry) }}
+          env:
+            - { name: discovery.type, value: single-node }
+            - { name: xpack.security.enabled, value: "false" }
+            - { name: ES_JAVA_OPTS, value: "-Xms512m -Xmx512m" }
+            - { name: TZ, value: {{ .Values.global.timezone | quote }} }
+          ports: [{ containerPort: 9200 }]
+          readinessProbe:
+            httpGet: { path: /_cluster/health, port: 9200 }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources: {{- toYaml .Values.infra.elasticsearch.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /usr/share/elasticsearch/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.elasticsearch.storage }} } }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- MinIO */ -}}
+{{- if .Values.infra.minio.enabled }}
+{{- $c := "minio" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  ports: [{ name: s3, port: 9000 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      securityContext: { fsGroup: 65532 }
+      containers:
+        - name: minio
+          image: {{ .Values.infra.minio.image }}
+          args: ["server", "/data", "--console-address", ":9001"]
+          env:
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MINIO_ROOT_USER" "key" "MINIO_ACCESS_KEY") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MINIO_ROOT_PASSWORD" "key" "MINIO_SECRET_KEY") | nindent 12 }}
+          ports: [{ containerPort: 9000 }]
+          readinessProbe:
+            httpGet: { path: /minio/health/live, port: 9000 }
+            periodSeconds: 10
+          resources: {{- toYaml .Values.infra.minio.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.minio.storage }} } }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- etcd（Milvus 元数据） */ -}}
+{{- if and .Values.infra.milvus.enabled .Values.infra.etcd.enabled }}
+{{- $c := "etcd" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  ports: [{ name: client, port: 2379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      containers:
+        - name: etcd
+          image: {{ .Values.infra.etcd.image }}
+          command:
+            - etcd
+            - --advertise-client-urls=http://{{ $fullname }}-etcd:2379
+            - --listen-client-urls=http://0.0.0.0:2379
+            - --data-dir=/etcd
+            - --auto-compaction-mode=revision
+            - --auto-compaction-retention=1000
+            - --quota-backend-bytes=4294967296
+          ports: [{ containerPort: 2379 }]
+          readinessProbe:
+            exec: { command: ["etcdctl", "endpoint", "health"] }
+            periodSeconds: 15
+          resources: {{- toYaml .Values.infra.etcd.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /etcd }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.etcd.storage }} } }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- Milvus */ -}}
+{{- if .Values.infra.milvus.enabled }}
+{{- $c := "milvus" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  ports:
+    - { name: grpc, port: 19530 }
+    - { name: metrics, port: 9091 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      initContainers:
+        {{- include "zhiwei.waitFor" (dict "targets" (list (printf "%s-etcd:2379" $fullname) (printf "%s-minio:9000" $fullname))) | nindent 8 }}
+      containers:
+        - name: milvus
+          image: {{ .Values.infra.milvus.image }}
+          args: ["milvus", "run", "standalone"]
+          env:
+            - { name: ETCD_ENDPOINTS, value: "{{ $fullname }}-etcd:2379" }
+            - { name: MINIO_ADDRESS, value: "{{ $fullname }}-minio:9000" }
+            - { name: TZ, value: {{ .Values.global.timezone | quote }} }
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MINIO_ACCESS_KEY_ID" "key" "MINIO_ACCESS_KEY") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MINIO_SECRET_ACCESS_KEY" "key" "MINIO_SECRET_KEY") | nindent 12 }}
+          ports: [{ containerPort: 19530 }, { containerPort: 9091 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 9091 }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 20
+          resources: {{- toYaml .Values.infra.milvus.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/milvus }
+            - { name: config, mountPath: /milvus/configs/user.yaml, subPath: user.yaml }
+      volumes:
+        - name: config
+          configMap: { name: {{ $fullname }}-milvus }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.milvus.storage }} } }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- Nacos */ -}}
+{{- if .Values.infra.nacos.enabled }}
+{{- $c := "nacos" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 4 }}
+  # Nacos 2.x 客户端用 gRPC 连"HTTP 端口 + 1000"，两个端口都要暴露
+  ports:
+    - { name: http, port: 8848 }
+    - { name: grpc, port: 9848 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-{{ $c }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-{{ $c }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $c) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $c) | nindent 8 }}
+    spec:
+      containers:
+        - name: nacos
+          image: {{ .Values.infra.nacos.image }}
+          env:
+            - { name: MODE, value: standalone }
+            - { name: NACOS_AUTH_ENABLE, value: "false" }
+            - { name: JVM_XMS, value: 256m }
+            - { name: JVM_XMX, value: 512m }
+            - { name: JVM_XMN, value: 128m }
+            - { name: TZ, value: {{ .Values.global.timezone | quote }} }
+          ports: [{ containerPort: 8848 }, { containerPort: 9848 }]
+          readinessProbe:
+            httpGet: { path: /nacos/v1/console/health/readiness, port: 8848 }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources: {{- toYaml .Values.infra.nacos.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /home/nacos/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.infra.nacos.storage }} } }
+{{- end }}

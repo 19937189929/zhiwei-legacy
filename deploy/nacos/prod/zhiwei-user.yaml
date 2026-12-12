@@ -1,0 +1,39 @@
+# Data ID: zhiwei-user.yaml    Group: DEFAULT_GROUP    命名空间: zhiwei-prod（生产环境）
+# 账号服务：登录鉴权、刷新令牌、月度额度、站内通知、平台超管初始化。
+
+# 完整性标记：服务启动时检查导入的每一份配置都带着自己的标记，缺了直接启动失败并写明缺哪一份。不要删
+zhiwei:
+  config-loaded:
+    zhiwei-user: true
+
+spring:
+  datasource:
+    hikari:
+      # 登录、查额度都是短查询；获取连接超过 3 秒直接失败，不让请求无限排队
+      maximum-pool-size: 20
+      connection-timeout: 3000
+  rabbitmq:
+    listener:
+      simple:
+        # 每个消费者最多预取 10 条未确认消息，避免一次拉太多压在单个实例上
+        prefetch: 10
+
+agent:
+  jwt:
+    # 访问令牌有效期。越短，改密 / 停用后旧令牌的残留时间越短，但刷新越频繁
+    access-ttl: 30m
+    # 刷新令牌有效期，也是 Cookie 的 maxAge
+    refresh-ttl: 7d
+  auth:
+    # 刷新令牌 Cookie 只在 HTTPS 下发送，防止被明文链路截获；生产环境必须走 HTTPS
+    cookie-secure: true
+  seed:
+    # 首次启动时创建平台超级管理员 admin（已存在则跳过）。密码必须由 SEED_ADMIN_PASSWORD 注入，
+    # 首次登录后在页面上修改；之后也可以把 enabled 改成 false
+    enabled: true
+    admin-password: ${SEED_ADMIN_PASSWORD}
+  # 按"租户 + 用户名"的登录频率，防单账号爆破（IP 维度由网关负责）：10 次突发、每 10 秒补 1 次。支持热更新
+  rate-limit:
+    login:
+      capacity: 10
+      refill-per-second: 0.1

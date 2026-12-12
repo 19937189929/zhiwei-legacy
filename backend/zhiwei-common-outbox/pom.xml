@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.zhiwei</groupId>
+        <artifactId>zhiwei-agent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>zhiwei-common-outbox</artifactId>
+    <description>事务消息表（Transactional Outbox）：业务数据与待发消息同库同事务落盘，后台中继投递到 RabbitMQ 并等待 Broker 确认</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-db</artifactId>
+        </dependency>
+        <!-- 中继任务的分布式锁：多实例时同一个服务只有一个实例在扫描 -->
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

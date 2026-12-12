@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  组织树的复杂操作。ancestors 存"祖先路径"（如 0,2001,2003），带来两个好处：
+  1. 取整棵子树只需 FIND_IN_SET(#{id}, ancestors)，不需要递归 CTE 或逐层查询；
+  2. 移动部门时整棵子树的路径前缀一起替换，一条 UPDATE 完成。
+  租户条件由拦截器追加；moveSubtree 显式带 tenant_id，系统上下文中调用也不会越界。
+-->
+<mapper namespace="com.zhiwei.agent.user.mapper.SysDeptMapper">
+
+    <select id="selectSubtreeIds" resultType="long">
+        SELECT d.id FROM sys_dept d
+        WHERE d.deleted = 0
+          AND (
+            d.id IN <foreach collection="deptIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            <foreach collection="deptIds" item="id">
+                OR FIND_IN_SET(#{id}, d.ancestors)
+            </foreach>
+          )
+    </select>
+
+    <!--
+      成员数用派生表先按 dept_id 聚合再 LEFT JOIN，比每个部门一个相关子查询少扫描很多次；
+      拦截器会给派生表里的 sys_user 同样追加租户条件。
+    -->
+    <select id="selectTreeRows" resultType="com.zhiwei.agent.user.mapper.row.DeptRow">
+        SELECT d.id, d.parent_id, d.ancestors, d.name, d.sort, d.leader_id, d.status,
+               COALESCE(NULLIF(l.nickname, ''), l.username) AS leader_name,
+               COALESCE(c.cnt, 0) AS member_count
+        FROM sys_dept d
+        LEFT JOIN sys_user l ON l.id = d.leader_id AND l.deleted = 0
+        LEFT JOIN (
+            SELECT u.dept_id, COUNT(*) AS cnt
+            FROM sys_user u
+            WHERE u.deleted = 0 AND u.dept_id IS NOT NULL
+            GROUP BY u.dept_id
+        ) c ON c.dept_id = d.id
+        WHERE d.deleted = 0
+        ORDER BY d.parent_id, d.sort, d.id
+    </select>
+
+    <!--
+      只改下级部门：被移动的部门自身在 Service 里单独更新（它的 parent_id 也要变）。
+      匹配条件用 "= oldPrefix 或 LIKE 'oldPrefix,%'"，避免 0,20 误匹配到 0,201 这样的前缀。
+    -->
+    <update id="moveSubtree">
+        UPDATE sys_dept
+        SET ancestors = CONCAT(#{newPrefix}, SUBSTRING(ancestors, CHAR_LENGTH(#{oldPrefix}) + 1))
+        WHERE tenant_id = #{tenantId}
+          AND deleted = 0
+          AND (ancestors = #{oldPrefix} OR ancestors LIKE CONCAT(#{oldPrefix}, ',%'))
+    </update>
+
+</mapper>

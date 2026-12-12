@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  刷新令牌的 CAS 吊销：WHERE revoked = 0 让同一个令牌并发刷新时只有一个请求得到影响行数 1。
+  查询有效令牌、批量吊销、清理过期令牌都是单表简单条件，在 Service 里用 Lambda 条件构造器。
+-->
+<mapper namespace="com.zhiwei.agent.user.mapper.RefreshTokenMapper">
+
+    <update id="revokeByHash">
+        UPDATE sys_refresh_token
+        SET revoked = 1
+        WHERE token_hash = #{hash}
+          AND revoked = 0
+    </update>
+
+</mapper>

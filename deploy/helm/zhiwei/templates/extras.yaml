@@ -1,0 +1,105 @@
+{{- $root := . }}
+{{- $fullname := include "zhiwei.fullname" . }}
+
+{{- /* ---------------------------------------------------------------- 演示数据 Job（demo.enabled） */ -}}
+{{- if .Values.demo.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-seed
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "seed") | nindent 4 }}
+  annotations:
+    # 每次 install / upgrade 后执行；脚本带 --if-empty，已有演示数据时直接退出
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" "seed") | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: seed
+          # seed 镜像 = ai 镜像 + 演示脚本与语料（deploy/seed.Dockerfile），ENTRYPOINT 是 seed_demo.py
+          image: {{ include "zhiwei.image" (dict "root" $root "name" "seed") }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          args: ["--base", "http://{{ $fullname }}-web", "--if-empty", "--admin-password", "$(ADMIN_PASSWORD)"]
+          env:
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "ADMIN_PASSWORD" "key" "ADMIN_PASSWORD") | nindent 12 }}
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- Nacos 配置导入
+每次 install / upgrade 都跑一次：创建三个命名空间，导入 files/nacos/ 下的配置，已存在的跳过（不覆盖控制台里的修改）。
+不用 Helm hook：post-install 要等全部 Pod 就绪，而 Java 服务要先有配置才能就绪，会互相等死；
+Job 名带修订号，每次 upgrade 是一个新 Job，避开"Job 的 Pod 模板不可修改"的限制，旧 Job 一天后自动清理。 */ -}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-nacos-init-{{ .Release.Revision }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "nacos-init") | nindent 4 }}
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" "nacos-init") | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        {{- include "zhiwei.waitFor" (dict "targets" (list (include "zhiwei.nacosAddr" .))) | nindent 8 }}
+      containers:
+        - name: nacos-init
+          # 复用 Nacos 镜像（自带 curl 与 sh）
+          image: {{ .Values.infra.nacos.image }}
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "/nacos-config/import.sh"]
+          env:
+            - { name: NACOS_ADDR, value: {{ include "zhiwei.nacosAddr" . | quote }} }
+            - { name: NACOS_CONFIG_DIR, value: /nacos-config }
+            - { name: NACOS_USERNAME, value: {{ .Values.nacos.username | quote }} }
+            - name: NACOS_PASSWORD
+              valueFrom:
+                # optional：使用 secrets.existingSecret 且里面没有这个键时（Nacos 未开启鉴权）照常启动
+                secretKeyRef: { name: {{ include "zhiwei.secretName" $root }}, key: NACOS_PASSWORD, optional: true }
+          volumeMounts: [{ name: config, mountPath: /nacos-config }]
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-nacos-config
+            items:
+              - { key: import.sh, path: import.sh }
+              {{- range $path, $_ := .Files.Glob "files/nacos/*/*.yaml" }}
+              - { key: {{ base (dir $path) }}.{{ base $path }}, path: {{ base (dir $path) }}/{{ base $path }} }
+              {{- end }}
+
+{{- /* ---------------------------------------------------------------- ServiceMonitor（Prometheus Operator） */ -}}
+{{- if .Values.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}-java
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "monitoring") | nindent 4 }}
+spec:
+  selector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [gateway, user, knowledge, chat, admin] }
+  endpoints:
+    - { port: http, path: /actuator/prometheus, interval: {{ .Values.serviceMonitor.interval }} }
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}-ai
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "monitoring") | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" "ai") | nindent 6 }}
+  endpoints:
+    - { port: http, path: /metrics, interval: {{ .Values.serviceMonitor.interval }} }
+{{- end }}

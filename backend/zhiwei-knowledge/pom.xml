@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.zhiwei</groupId>
+        <artifactId>zhiwei-agent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>zhiwei-knowledge</artifactId>
+    <description>知识域：知识库、文档上传、异步解析调度、全文检索</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-db</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-api</artifactId>
+        </dependency>
+        <!-- 功能权限（@RequirePermission）与数据权限、知识库共享判断所需的授权快照 -->
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-security</artifactId>
+        </dependency>
+        <!-- 事务消息表：所有 MQ 事件先与业务数据同事务落库，再由中继投递并等待 Broker 确认 -->
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-outbox</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-storage</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-elasticsearch</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <!-- /actuator/prometheus：JVM、HTTP、Hikari、RabbitMQ、Resilience4j、线程池等指标，供 Prometheus 抓取 -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-openfeign</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

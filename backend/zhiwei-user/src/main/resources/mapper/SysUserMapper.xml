@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  sys_user 的复杂查询：动态多条件分页、数据权限过滤、跨表计数。
+  简单的等值查询 / 计数在 Service 中用 LambdaQueryWrapper，不放在这里。
+  手写语句不会自动追加逻辑删除条件，必须显式写 deleted = 0；租户条件由拦截器追加。
+-->
+<mapper namespace="com.zhiwei.agent.user.mapper.SysUserMapper">
+
+
+    <!--
+      用户管理分页。
+      - deptId：本部门及全部下级部门，子查询按 ancestors 用 FIND_IN_SET 展开；
+      - roleId：EXISTS 而不是 JOIN，一个用户多个角色时不会重复出行，COUNT 也不会多算；
+      - scope：数据权限。可见 = 本人 ∪ 部门在范围内的成员（DataScopeFilter 的约定写法）。
+      租户拦截器会给 u、d 以及子查询里的 sys_dept 各自追加 tenant_id 条件。
+    -->
+    <select id="pageSystem" resultType="com.zhiwei.agent.user.mapper.row.UserRow">
+        SELECT u.id, u.username, u.nickname, u.email, u.dept_id, d.name AS dept_name, u.status,
+               u.last_login_at, u.created_at
+        FROM sys_user u
+        LEFT JOIN sys_dept d ON d.id = u.dept_id AND d.deleted = 0
+        WHERE u.deleted = 0
+        <if test="keyword != null and keyword != ''">
+            AND (u.username LIKE CONCAT('%', #{keyword}, '%')
+                 OR u.nickname LIKE CONCAT('%', #{keyword}, '%')
+                 OR u.email LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="deptId != null">
+            AND u.dept_id IN (
+                SELECT sd.id FROM sys_dept sd
+                WHERE sd.deleted = 0
+                  AND (sd.id = #{deptId} OR FIND_IN_SET(#{deptId}, sd.ancestors))
+            )
+        </if>
+        <if test="roleId != null">
+            AND EXISTS (SELECT 1 FROM sys_user_role ur WHERE ur.user_id = u.id AND ur.role_id = #{roleId})
+        </if>
+        <if test="status != null">
+            AND u.status = #{status}
+        </if>
+        <if test="scope != null and !scope.all">
+            AND (u.id = #{scope.userId}
+            <if test="scope.deptIds.size() > 0">
+                OR u.dept_id IN
+                <foreach collection="scope.deptIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+            </if>
+            )
+        </if>
+        ORDER BY u.created_at DESC, u.id DESC
+    </select>
+
+    <select id="selectActiveUserIdsByRoleCode" resultType="long">
+        SELECT DISTINCT u.id
+        FROM sys_user u
+        JOIN sys_user_role ur ON ur.user_id = u.id
+        JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0 AND r.status = 1
+        WHERE u.deleted = 0 AND u.status = 1
+          AND u.tenant_id = #{tenantId} AND r.tenant_id = #{tenantId} AND r.code = #{code}
+    </select>
+
+    <!-- 显式带 tenant_id：开通租户、种子等系统上下文里也会调用，不能依赖拦截器。 -->
+    <select id="countOtherActiveTenantAdmins" resultType="long">
+        SELECT COUNT(DISTINCT u.id)
+        FROM sys_user u
+        JOIN sys_user_role ur ON ur.user_id = u.id
+        JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0 AND r.status = 1
+        WHERE u.deleted = 0
+          AND u.status = 1
+          AND u.tenant_id = #{tenantId}
+          AND r.tenant_id = #{tenantId}
+          AND r.code = 'TENANT_ADMIN'
+          AND u.id <![CDATA[<>]]> #{excludeUserId}
+    </select>
+
+</mapper>

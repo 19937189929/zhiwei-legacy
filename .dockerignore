@@ -1,0 +1,13 @@
+**/target
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/dist
+**/data
+**/logs
+.git
+.claude
+.env
+*.log
+backups

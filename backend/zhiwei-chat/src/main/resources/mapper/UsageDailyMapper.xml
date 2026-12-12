@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  chat_usage_daily 的自定义 SQL。
+  记录类型（record）用 constructor 结果映射：按构造参数顺序把列绑定进去，
+  比 "resultType + 自动映射" 更明确，也不会因为列顺序变化悄悄错位。
+-->
+<mapper namespace="com.zhiwei.agent.chat.mapper.UsageDailyMapper">
+
+    <resultMap id="DailyRowMap" type="com.zhiwei.agent.chat.mapper.UsageDailyMapper$DailyRow">
+        <constructor>
+            <arg column="date" javaType="java.time.LocalDate"/>
+            <arg column="messages" javaType="java.lang.Long"/>
+            <arg column="tokens_in" javaType="java.lang.Long"/>
+            <arg column="tokens_out" javaType="java.lang.Long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="UsageRowMap" type="com.zhiwei.agent.chat.mapper.UsageDailyMapper$UsageRow">
+        <constructor>
+            <arg column="date" javaType="java.time.LocalDate"/>
+            <arg column="user_id" javaType="java.lang.Long"/>
+            <arg column="messages" javaType="java.lang.Long"/>
+            <arg column="tokens_in" javaType="java.lang.Long"/>
+            <arg column="tokens_out" javaType="java.lang.Long"/>
+        </constructor>
+    </resultMap>
+
+    <!--
+      ON DUPLICATE KEY UPDATE 依赖唯一键 uk_usage_user_date(stat_date, user_id)：
+      当天第一条插入新行，之后冲突时在原行上累加。一条 SQL 完成"查 + 插入或更新"，
+      并发写同一天同一用户不会出现两行，也不会丢计数。
+    -->
+    <insert id="upsert">
+        INSERT INTO chat_usage_daily (id, stat_date, user_id, messages, tokens_in, tokens_out)
+        VALUES (#{id}, #{date}, #{userId}, 1, #{tokensIn}, #{tokensOut})
+        ON DUPLICATE KEY UPDATE
+            messages = messages + 1,
+            tokens_in = tokens_in + #{tokensIn},
+            tokens_out = tokens_out + #{tokensOut}
+    </insert>
+
+    <select id="sumByDate" resultMap="DailyRowMap">
+        SELECT stat_date AS date,
+               SUM(messages) AS messages,
+               SUM(tokens_in) AS tokens_in,
+               SUM(tokens_out) AS tokens_out
+        FROM chat_usage_daily
+        WHERE stat_date &gt;= #{from}
+        GROUP BY stat_date
+        ORDER BY stat_date DESC
+    </select>
+
+    <select id="sumByUserAndDate" resultMap="UsageRowMap">
+        SELECT stat_date AS date,
+               user_id AS user_id,
+               SUM(messages) AS messages,
+               SUM(tokens_in) AS tokens_in,
+               SUM(tokens_out) AS tokens_out
+        FROM chat_usage_daily
+        WHERE user_id = #{userId} AND stat_date &gt;= #{from}
+        GROUP BY stat_date, user_id
+        ORDER BY stat_date DESC
+    </select>
+
+    <select id="rowsBetween" resultMap="UsageRowMap">
+        SELECT stat_date AS date,
+               user_id AS user_id,
+               SUM(messages) AS messages,
+               SUM(tokens_in) AS tokens_in,
+               SUM(tokens_out) AS tokens_out
+        FROM chat_usage_daily
+        WHERE stat_date BETWEEN #{start} AND #{end}
+        GROUP BY stat_date, user_id
+        ORDER BY stat_date DESC, user_id
+    </select>
+
+    <select id="totalMessagesSince" resultType="long">
+        SELECT COALESCE(SUM(messages), 0)
+        FROM chat_usage_daily
+        WHERE stat_date &gt;= #{from}
+    </select>
+</mapper>

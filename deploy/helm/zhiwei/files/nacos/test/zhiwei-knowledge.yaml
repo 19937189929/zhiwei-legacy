@@ -1,0 +1,48 @@
+# Data ID: zhiwei-knowledge.yaml    Group: DEFAULT_GROUP    命名空间: zhiwei-test（测试环境）
+# 知识服务：知识库与文档元数据、MinIO 对象存储、ES 全文索引、解析任务调度、引用质量统计。
+
+# 完整性标记：服务启动时检查导入的每一份配置都带着自己的标记，缺了直接启动失败并写明缺哪一份。不要删
+zhiwei:
+  config-loaded:
+    zhiwei-knowledge: true
+
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 10
+  rabbitmq:
+    listener:
+      simple:
+        # 本服务消费的都是低频事件（死信、目录变更、引用统计、知识缺口），预取 4 条足够
+        prefetch: 4
+  elasticsearch:
+    uris: ${ES_URIS}
+    connection-timeout: 3s
+    # 全量重建时单次写入可能较慢，读超时放宽到 10 秒
+    socket-timeout: 10s
+  servlet:
+    multipart:
+      # 单文件上限与 agent.storage.max-bytes 一致；请求总大小留出表单字段的余量
+      max-file-size: 20MB
+      max-request-size: 25MB
+
+agent:
+  storage:
+    # 对象存储（MinIO / 任意 S3 兼容存储）
+    enabled: true
+    endpoint: ${MINIO_ENDPOINT}
+    # 浏览器访问 MinIO 的地址（预签名 URL 用它签名），必须是用户能访问到的对外地址
+    public-endpoint: ${MINIO_PUBLIC_ENDPOINT}
+    region: us-east-1
+    access-key: ${MINIO_ACCESS_KEY}
+    secret-key: ${MINIO_SECRET_KEY}
+    # 单桶 + 前缀：uploads/ 原文、extracted/ 解析全文、exports/ 导出报表
+    bucket: zhiwei
+    presign-minutes: 10
+    # 单文件上限 20MB（字节），与 spring.servlet.multipart 一致
+    max-bytes: 20971520
+    # 启动时把老版本存在本地磁盘的文件迁移进 MinIO（幂等）；确认没有老数据后可关闭
+    legacy-migrate: true
+  knowledge:
+    # 单篇文档保存的最大字符数，超出截断；防止异常大文件拖垮 ES 与内存
+    max-content-chars: 2000000

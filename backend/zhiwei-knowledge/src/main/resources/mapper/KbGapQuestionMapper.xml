@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 知识缺口：按 (知识库, 问题指纹) 聚合。写入显式带 tenant_id（消费者运行在系统上下文）。 -->
+<mapper namespace="com.zhiwei.agent.knowledge.mapper.KbGapQuestionMapper">
+
+    <!--
+      uk_gap_kb_fingerprint 保证同一个问题只有一行；已忽略（IGNORED）的问题又被问到时重新打开，
+      已转成任务（TASKED）的保持不变，只累加次数。
+      缺口事件在回答落库后异步到达，可能晚于知识库删除：只有知识库还在时才写。
+      FOR SHARE 读知识库行，和删除知识库的 FOR UPDATE 串行——删除先提交就读到 deleted = 1、什么都不写；
+      这里先写，删除就等它提交后再把它和其他待处理缺口一起忽略。
+    -->
+    <insert id="record">
+        INSERT INTO kb_gap_question (id, tenant_id, kb_id, fingerprint, question, reason, ask_count, status,
+                                     first_asked_at, last_asked_at)
+        SELECT #{gap.id}, #{gap.tenantId}, kb.id, #{gap.fingerprint}, #{gap.question}, #{gap.reason}, 1, 'OPEN',
+               #{gap.lastAskedAt}, #{gap.lastAskedAt}
+        FROM knowledge_base kb
+        WHERE kb.id = #{gap.kbId} AND kb.deleted = 0
+        FOR SHARE
+        ON DUPLICATE KEY UPDATE
+            ask_count = ask_count + 1,
+            question = #{gap.question},
+            last_asked_at = #{gap.lastAskedAt},
+            reason = IF(#{gap.reason} = 'NEGATIVE', 'NEGATIVE', reason),
+            status = IF(status = 'IGNORED', 'OPEN', status)
+    </insert>
+
+    <select id="pageForConsole" resultType="com.zhiwei.agent.knowledge.entity.KbGapQuestion">
+        SELECT g.id, g.tenant_id, g.kb_id, g.fingerprint, g.question, g.reason, g.ask_count, g.status, g.task_id,
+               g.first_asked_at, g.last_asked_at
+        FROM kb_gap_question g
+        LEFT JOIN knowledge_base kb ON kb.id = g.kb_id AND kb.deleted = 0
+        <where>
+            kb.id IS NOT NULL
+            <if test="kbId != null">AND g.kb_id = #{kbId}</if>
+            <if test="status != null and status != ''">AND g.status = #{status}</if>
+            <if test="scope != null and !scope.all">
+                AND (kb.owner_id = #{scope.userId}
+                <if test="scope.deptIds.size() > 0">
+                    OR kb.dept_id IN
+                    <foreach collection="scope.deptIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+                </if>
+                )
+            </if>
+        </where>
+        ORDER BY FIELD(g.status, 'OPEN', 'TASKED', 'IGNORED'), g.ask_count DESC, g.last_asked_at DESC
+    </select>
+
+
+    <!-- 状态 CAS：转任务、忽略都只能从"待处理"出发。双击"转任务"只有一次成功，不会建出两个任务；
+         已转任务的缺口也不能再被改成"已忽略"（否则任务关联被覆盖） -->
+    <update id="changeStatus">
+        UPDATE kb_gap_question SET status = #{target}
+        WHERE id = #{id} AND status = #{expected}
+    </update>
+
+</mapper>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.zhiwei</groupId>
+        <artifactId>zhiwei-agent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>zhiwei-common-storage</artifactId>
+    <description>对象存储（MinIO / S3）：bucket 初始化、上传下载、预签名 URL、分片校验与对象键规范</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.minio</groupId>
+            <artifactId>minio</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

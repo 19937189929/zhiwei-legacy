@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- sys_export_quota 的自定义 SQL。 -->
+<mapper namespace="com.zhiwei.agent.admin.mapper.ExportQuotaMapper">
+
+    <!-- 依赖唯一键 uk_export_quota(user_id, stat_date) 做"插入或累加" -->
+    <insert id="increment">
+        INSERT INTO sys_export_quota (id, user_id, stat_date, used_count)
+        VALUES (#{id}, #{userId}, #{date}, 1)
+        ON DUPLICATE KEY UPDATE used_count = used_count + 1
+    </insert>
+
+</mapper>

@@ -1,0 +1,3 @@
+# 环境后处理器：Nacos 配置全部导入之后检查完整性标记，缺了就启动失败
+org.springframework.boot.EnvironmentPostProcessor=\
+com.zhiwei.agent.common.config.NacosConfigPresenceCheck

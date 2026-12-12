@@ -1,0 +1,82 @@
+{{/* Java 服务共用的非敏感配置；与 docker-compose.yml 的 x-java-env 一一对应 */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zhiwei.fullname" . }}-java-env
+  labels:
+    {{- include "zhiwei.labels" (dict "root" . "component" "config") | nindent 4 }}
+data:
+  TZ: {{ .Values.global.timezone | quote }}
+  JAVA_OPTS: {{ .Values.java.javaOpts | quote }}
+  MYSQL_HOST: {{ include "zhiwei.mysqlHost" . | quote }}
+  MYSQL_PORT: {{ include "zhiwei.mysqlPort" . | quote }}
+  MYSQL_USER: root
+  REDIS_HOST: {{ include "zhiwei.redisHost" . | quote }}
+  REDIS_PORT: {{ include "zhiwei.redisPort" . | quote }}
+  RABBITMQ_HOST: {{ include "zhiwei.rabbitHost" . | quote }}
+  RABBITMQ_PORT: {{ include "zhiwei.rabbitPort" . | quote }}
+  NACOS_ADDR: {{ include "zhiwei.nacosAddr" . | quote }}
+  # 环境 = Nacos 命名空间，注册发现与配置读取共用
+  NACOS_NAMESPACE: {{ .Values.nacos.namespace | quote }}
+  # Nacos 开启鉴权时的账号；密码在 Secret 里（NACOS_PASSWORD）
+  NACOS_USERNAME: {{ .Values.nacos.username | quote }}
+  # 对外访问地址：生产环境的网关跨域白名单用它
+  ZHIWEI_PUBLIC_URL: {{ .Values.publicUrl | quote }}
+  MINIO_ENDPOINT: {{ include "zhiwei.minioEndpoint" . | quote }}
+  MINIO_PUBLIC_ENDPOINT: {{ .Values.publicUrl | quote }}
+  ES_URIS: {{ include "zhiwei.esUrl" . | quote }}
+---
+{{/* Nacos 三套环境的初始配置 + 导入脚本（与 compose 挂载的 deploy/nacos 同一份文件）。
+     ConfigMap 的键不能带 "/"，用 "环境.文件名"，挂载时再还原成目录结构 */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zhiwei.fullname" . }}-nacos-config
+  labels:
+    {{- include "zhiwei.labels" (dict "root" . "component" "nacos") | nindent 4 }}
+data:
+  import.sh: |-
+{{ .Files.Get "files/nacos/import.sh" | indent 4 }}
+{{- range $path, $_ := .Files.Glob "files/nacos/*/*.yaml" }}
+  {{ base (dir $path) }}.{{ base $path }}: |-
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+---
+{{/* MySQL 首次初始化脚本：基线 + 全部升级脚本（与 compose 挂载的 deploy/mysql 同一份文件） */}}
+{{- if .Values.infra.mysql.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zhiwei.fullname" . }}-mysql-init
+  labels:
+    {{- include "zhiwei.labels" (dict "root" . "component" "mysql") | nindent 4 }}
+data:
+{{- range $path, $_ := .Files.Glob "files/mysql/init/*" }}
+  {{ base $path }}: |-
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zhiwei.fullname" . }}-mysql-upgrade
+  labels:
+    {{- include "zhiwei.labels" (dict "root" . "component" "mysql") | nindent 4 }}
+data:
+{{- range $path, $_ := .Files.Glob "files/mysql/upgrade/*" }}
+  {{ base $path }}: |-
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+{{- end }}
+---
+{{- if .Values.infra.milvus.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zhiwei.fullname" . }}-milvus
+  labels:
+    {{- include "zhiwei.labels" (dict "root" . "component" "milvus") | nindent 4 }}
+data:
+  user.yaml: |-
+{{ .Files.Get "files/milvus/user.yaml" | indent 4 }}
+{{- end }}

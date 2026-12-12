@@ -1,0 +1,75 @@
+# 对话服务：会话、消息、SSE 流式对话、额度预占与结算、反馈、用量统计、引用质量事件。
+#
+# 本文件只保留"跟着代码一起发布"的配置：端口、服务名、Nacos 连接、MyBatis 映射规则、Feign 熔断开关、SSE 超时。
+# 数据库 / Redis / MQ 地址、并发舱壁、AI 服务熔断等按环境区分的配置都在 Nacos 配置中心（deploy/nacos/<环境>/）。
+server:
+  port: 8083
+  # 优雅停机：收到停止信号后不再接新请求，等进行中的请求（包括 SSE 流）结束再退出
+  shutdown: graceful
+
+spring:
+  # 虚拟线程（JDK 21）：Tomcat 每个请求、@Scheduled、RabbitMQ 监听器都跑在虚拟线程上。
+  # 本服务是 IO 密集型（MySQL、Redis、Feign、MQ），阻塞时虚拟线程让出载体线程，并发不再受 200 个 Tomcat 线程限制；
+  # 真正的并发上限由下游资源决定：Hikari 连接池、对话的流式并发舱壁（Semaphore）、各业务线程池的有界队列。
+  threads:
+    virtual:
+      enabled: true
+  application:
+    name: zhiwei-chat
+  config:
+    # 从 Nacos 依次导入：全部 Java 服务共用 -> 业务服务共用 -> 本服务，后导入的覆盖先导入的同名项。
+    # 不加 optional：配置中心里缺配置时直接启动失败并报出缺的是哪一份，而不是带着残缺配置跑起来
+    import:
+      - nacos:zhiwei-common.yaml
+      - nacos:zhiwei-service-common.yaml
+      - nacos:zhiwei-chat.yaml
+  cloud:
+    openfeign:
+      circuitbreaker:
+        enabled: true
+        # 熔断器名形如 UserInternalClient#getQuota(Long)，按方法粒度统计，一个慢接口不会连累同服务的其他接口
+        alphanumeric-ids:
+          enabled: false
+    nacos:
+      server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+      # Nacos 开启鉴权时填写；未开启时留空
+      username: ${NACOS_USERNAME:}
+      password: ${NACOS_PASSWORD:}
+      discovery:
+        # 命名空间即环境：zhiwei-dev / zhiwei-test / zhiwei-prod。注册与配置用同一个，环境之间互相看不见
+        namespace: ${NACOS_NAMESPACE:zhiwei-dev}
+        # Nacos 暂时不可用时照常启动（默认 fail-fast 会让整个服务启动失败）：注册请求由 Nacos 客户端缓存，
+        # 连上后自动补注册；配置从本地快照读取（/app/nacos，见 deploy/backend-entrypoint.sh）
+        fail-fast: false
+        # 启动时先用本地缓存的服务列表，Nacos 不可用期间也能调用其他服务
+        naming-load-cache-at-start: true
+      config:
+        namespace: ${NACOS_NAMESPACE:zhiwei-dev}
+        group: DEFAULT_GROUP
+        file-extension: yaml
+  mvc:
+    async:
+      # 流式对话最长 5 分钟，必须大于 SseEmitter 的超时时间（代码里写死），所以跟着代码走
+      request-timeout: 300000
+
+mybatis-plus:
+  # 自定义 SQL 全部放在 resources/mapper/*.xml
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    # 列名 created_at 自动映射到字段 createdAt
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      # 逻辑删除：deleted = 1 表示已删除，查询时自动追加 deleted = 0 条件
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+      # 主键默认用雪花算法生成，不依赖数据库自增，便于分库分表和提前拿到 ID
+      id-type: assign_id
+
+# Feign 超时（连接 2 秒、读取 10 秒）统一定义在 zhiwei-api 的 InternalFeignConfig，所有内部客户端共用
+
+# 接口文档：http://localhost:8083/swagger-ui.html（是否开启由配置中心的 springdoc.api-docs.enabled 决定）
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

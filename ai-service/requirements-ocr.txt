@@ -1,0 +1,4 @@
+# 扫描件文字识别（app/services/ocr.py）。单独一个文件：镜像里一定安装；
+# 本机开发环境装不上时（没有对应的 onnxruntime 安装包）可以不装，扫描件按"未启用文字识别"失败，其他功能不受影响。
+# rapidocr_onnxruntime 1.x 的安装包里自带 PP-OCR 中英文检测 / 识别模型，首次使用不需要联网下载；2.x 起改成运行时下载，不用。
+rapidocr_onnxruntime>=1.3,<2

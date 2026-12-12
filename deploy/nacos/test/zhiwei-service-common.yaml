@@ -1,0 +1,84 @@
+# Data ID: zhiwei-service-common.yaml    Group: DEFAULT_GROUP    命名空间: zhiwei-test（测试环境）
+# 4 个业务服务（账号 / 知识 / 对话 / 运营）共用：数据库、消息队列、Feign 熔断。网关不导入。
+
+# 完整性标记：服务启动时检查导入的每一份配置都带着自己的标记，缺了直接启动失败并写明缺哪一份。不要删
+zhiwei:
+  config-loaded:
+    zhiwei-service-common: true
+
+spring:
+  datasource:
+    # serverTimezone 必须与 MySQL 时区一致，否则 DATETIME 字段读写会差 8 小时；
+    # allowPublicKeyRetrieval 用于 MySQL 8 默认的 caching_sha2_password 认证（测试环境不开 SSL）
+    url: jdbc:mysql://${MYSQL_HOST}:${MYSQL_PORT}/zhiwei_agent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER}
+    password: ${MYSQL_PASSWORD}
+    hikari:
+      minimum-idle: 2
+  data:
+    redis:
+      lettuce:
+        pool:
+          # 业务命令都是短命令，16 个连接足够；空闲连接保留 8 个，避免频繁建连
+          max-active: 16
+          max-idle: 8
+          min-idle: 1
+  rabbitmq:
+    host: ${RABBITMQ_HOST}
+    port: ${RABBITMQ_PORT}
+    username: ${RABBITMQ_USER}
+    password: ${RABBITMQ_PASSWORD}
+    # 事务消息表的中继等待 Broker 确认：ack 才标记已发送；路由不到队列的消息被退回（mandatory）也算失败、稍后重试
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        # 监听方法抛出异常时不重新入队，防止一条坏消息无限重试
+        default-requeue-rejected: false
+        # 监听方法抛异常时在本地退避重试（1s → 3s → 9s，共 4 次），仍失败则连同异常信息转发到
+        # 消费失败队列 agent.consumer.failed 留存待排查、重放；既不无限重投，也不静默丢弃
+        retry:
+          enabled: true
+          max-attempts: 4
+          initial-interval: 1s
+          multiplier: 3
+          max-interval: 10s
+
+agent:
+  cache:
+    # 两级缓存的进程内一级缓存：存活时间与条数上限。越长命中率越高，但多实例之间看到旧数据的窗口越长
+    local-ttl: 5s
+    local-max-size: 10000
+
+# 接口文档（/swagger-ui.html）：测试环境开启，方便联调与接口测试
+springdoc:
+  api-docs:
+    enabled: true
+
+# ---------------------------------------------------------------- 熔断降级（Feign + Resilience4j）
+# 每个 Feign 方法自动包一层熔断器：5xx / 超时计入失败，4xx 业务拒绝（BizException）不计入。
+# 熔断打开后不再发起远程调用，直接走 DegradeFallbackFactory 返回 503 降级结果，
+# 由业务决定"失败"还是"降级继续"（如存储预检查放行、看板以 0 占位）。
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        slow-call-duration-threshold: 3s
+        slow-call-rate-threshold: 80
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - com.zhiwei.agent.common.exception.BizException
+  timelimiter:
+    configs:
+      default:
+        # 与 Feign 读超时（10 秒）对齐；TimeLimiter 默认只有 1 秒，不改会把正常请求判成超时
+        timeout-duration: 10s
+        cancel-running-future: true

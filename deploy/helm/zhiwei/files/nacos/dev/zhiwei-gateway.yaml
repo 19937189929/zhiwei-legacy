@@ -1,0 +1,101 @@
+# Data ID: zhiwei-gateway.yaml    Group: DEFAULT_GROUP    命名空间: zhiwei-dev（开发环境）
+# 网关：跨域、熔断参数、Redis 超时。路由表跟着代码走，留在网关自己的 application.yml 里。
+
+# 完整性标记：服务启动时检查导入的每一份配置都带着自己的标记，缺了直接启动失败并写明缺哪一份。不要删
+zhiwei:
+  config-loaded:
+    zhiwei-gateway: true
+
+spring:
+  data:
+    redis:
+      # 网关是 WebFlux，限流与吊销检查在请求链路上，超时比业务服务更短
+      timeout: 1s
+  cloud:
+    gateway:
+      server:
+        webflux:
+          globalcors:
+            # 开发态前端在 5173，部署后由 Nginx 同源代理；使用 OriginPattern + credentials 兼容刷新令牌 Cookie
+            cors-configurations:
+              '[/**]':
+                # allow-credentials 为 true 时不能用 allowed-origins: "*"，必须用 pattern 形式
+                allowed-origin-patterns: "*"
+                allowed-methods: "*"
+                allowed-headers: "*"
+                # 允许前端 JS 读取响应头 X-Request-Id，报错时展示给用户便于反馈问题
+                exposed-headers: [X-Request-Id]
+                allow-credentials: true
+                # 预检结果缓存 1 小时，减少 OPTIONS 请求
+                max-age: 3600
+
+agent:
+  # 入口限流（按客户端 IP，Redis 集群级令牌桶）。支持热更新：发布后下一次请求即按新阈值，不用重启。
+  # capacity = 允许的突发请求数；refill-per-second = 长期平均每秒放行数
+  rate-limit:
+    # 普通接口：挡住脚本刷接口
+    gateway-ip:
+      capacity: 120
+      refill-per-second: 20
+    # 流式对话接口（约 5 秒回一个令牌）：一次回答占用模型几十秒，必须单独收紧
+    gateway-chat:
+      capacity: 6
+      refill-per-second: 0.2
+
+# 熔断参数（Resilience4j）
+# - 滑动窗口 20 次调用、至少 10 次才开始计算失败率；失败率或慢调用率超过 50% 打开熔断；
+# - 打开 15 秒后进入半开，放 3 个请求试探，成功则关闭、失败则继续打开；
+# - 超过 3 秒算慢调用；TimeLimiter 默认 10 秒，知识服务（含 20MB 上传）放宽到 60 秒，
+#   运营服务（全量重建索引）放宽到 130 秒
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        slow-call-duration-threshold: 3s
+        slow-call-rate-threshold: 50
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+    instances:
+      # 上传与全量重建本来就慢，慢调用阈值跟随各自的超时放宽，避免把正常的慢请求当成故障
+      knowledgeService:
+        base-config: default
+        slow-call-duration-threshold: 30s
+      adminService:
+        base-config: default
+        slow-call-duration-threshold: 60s
+  # 并发舱壁（Bulkhead）：Spring Cloud CircuitBreaker 给每个带熔断的路由自动套一个信号量舱壁，
+  # 不声明时默认只允许 25 个并发调用——压测里每秒几百个请求时瞬时并发一冲过 25 就被拒（BulkheadFullException），
+  # 被拒算熔断失败，超过 50% 熔断器打开，整个服务 15 秒不可用。这里显式放大到每个路由 200 个并发：
+  # 仍能挡住下游卡死时请求无限堆积，又不会误伤正常的突发。改完要重启网关（舱壁实例在启动时创建）
+  bulkhead:
+    configs:
+      default:
+        max-concurrent-calls: 200
+        # 满了立刻拒绝，不排队等待：排队只会让网关里堆积更多请求
+        max-wait-duration: 0
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 10s
+    instances:
+      knowledgeService:
+        timeout-duration: 60s
+      adminService:
+        timeout-duration: 130s
+
+# gateway 端点可以查看当前生效的路由（/actuator/gateway/routes），便于排查转发问题
+management:
+  endpoint:
+    gateway:
+      # Boot 4 里 Spring Cloud Gateway 的 gateway 端点基于已废弃的 @RestControllerEndpoint，默认不授权访问，
+      # 只写进 exposure.include 不会出现；read-only 允许 GET（查看路由），拒绝刷新 / 修改路由的写操作。开发环境只读开放，用来查看当前生效的路由
+      access: read-only
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway,prometheus

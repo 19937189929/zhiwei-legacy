@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- chat_conversation 的自定义 SQL。 -->
+<mapper namespace="com.zhiwei.agent.chat.mapper.ConversationMapper">
+
+    <!-- record 用 constructor 映射，显式声明列与构造参数的对应关系 -->
+    <resultMap id="DayCountMap" type="com.zhiwei.agent.chat.mapper.ConversationMapper$DayCount">
+        <constructor>
+            <arg column="date" javaType="java.time.LocalDate"/>
+            <arg column="count" javaType="java.lang.Long"/>
+        </constructor>
+    </resultMap>
+
+    <!--
+      原子累加：message_count = message_count + 2 在数据库里完成，
+      而不是"先查出来 +2 再 updateById"——同一会话在两个标签页同时提问时会丢计数。
+    -->
+    <update id="touch">
+        UPDATE chat_conversation
+        SET message_count = message_count + #{delta},
+            last_message_at = #{timestamp}
+        WHERE id = #{id} AND deleted = 0
+    </update>
+
+    <!-- 按天分组统计新建会话；没有会话的日期不返回，由 Java 补 0 保证曲线连续 -->
+    <select id="countByDay" resultMap="DayCountMap">
+        SELECT DATE(created_at) AS date, COUNT(*) AS count
+        FROM chat_conversation
+        WHERE deleted = 0 AND created_at &gt;= #{from}
+        GROUP BY DATE(created_at)
+    </select>
+
+    <!--
+      知识库被删除时的级联：只归档未删除且未归档的会话。
+      archived = 0 条件保证重复消费（MQ 至少一次）是幂等的，也便于统计"本次影响多少会话"。
+    -->
+    <update id="archiveByKb">
+        UPDATE chat_conversation
+        SET archived = 1
+        WHERE kb_id = #{kbId} AND deleted = 0 AND archived = 0
+    </update>
+
+    <select id="userIdsByKb" resultType="java.lang.Long">
+        SELECT DISTINCT user_id
+        FROM chat_conversation
+        WHERE kb_id = #{kbId} AND deleted = 0 AND archived = 0
+    </select>
+
+</mapper>

@@ -1,0 +1,183 @@
+# 知微 Helm Chart 默认值。
+#
+# 两种用法：
+#   1. 全部自带（默认）：中间件也部署在集群里，单副本，适合试用 / 演示 / 测试环境；
+#   2. 接入已有中间件（生产推荐）：把 infra.<组件>.enabled 设为 false，在 external 里填已有的 MySQL、Redis、
+#      RabbitMQ、ES、MinIO（或任意 S3）、Milvus、Nacos 地址。自带的中间件都是单副本，不做高可用。
+#
+# 安装：
+#   helm install zhiwei deploy/helm/zhiwei -n zhiwei --create-namespace \
+#     --set global.imageRegistry=ghcr.io/19937189929/zhiwei --set ingress.host=kb.example.com \
+#     --set secrets.jwtSecret=$(openssl rand -hex 32) --set secrets.internalToken=$(openssl rand -hex 16)
+
+global:
+  # 应用镜像前缀：<imageRegistry>/<服务名>:<imageTag>，与 GitHub Actions 发布的镜像一致
+  imageRegistry: ghcr.io/19937189929/zhiwei
+  imageTag: ""            # 留空取 Chart 的 appVersion
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+  storageClass: ""        # 留空用集群默认 StorageClass
+  timezone: Asia/Shanghai
+  # 集群 DNS 后缀，Web 里的 Nginx 用完整域名解析上游
+  clusterDomain: cluster.local
+
+# 浏览器访问的地址（含协议与端口）：文档下载链接用它签名，必须与地址栏完全一致
+publicUrl: http://kb.example.com
+
+ingress:
+  enabled: true
+  className: nginx
+  host: kb.example.com
+  tls: false
+  tlsSecretName: zhiwei-tls
+  annotations:
+    # 上传上限 20MB；流式回答最长 5 分钟
+    nginx.ingress.kubernetes.io/proxy-body-size: 25m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "310"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+
+# 敏感配置放进 Secret。生产环境务必覆盖默认值，或用 existingSecret 引用自己管理的 Secret（键名见 templates/secret.yaml）
+secrets:
+  existingSecret: ""
+  jwtSecret: zhiwei-local-dev-secret-change-me-0123456789abcdef
+  internalToken: zhiwei-internal-dev-token
+  adminPassword: Admin@123456
+  mysqlPassword: zhiwei123
+  redisPassword: zhiwei123
+  rabbitmqUser: zhiwei
+  rabbitmqPassword: zhiwei123
+  minioAccessKey: zhiwei
+  minioSecretKey: zhiwei123456
+  rerankApiKey: ""
+
+# 重排（留空 = 本地重排）。大模型不在部署时配置：每家企业在控制台「Agent 配置」里接入自己的模型
+ai:
+  # 是否开启重排、候选数、切块参数等在 Nacos 配置中心的 zhiwei-ai.yaml 里改（files/nacos/<环境>/）
+  # 追加检索词表的目录（挂载到容器里），留空只用内置词表
+  lexiconDir: ""
+  rerankBaseUrl: ""
+  rerankModel: ""
+
+# ------------------------------------------------------------ 配置中心（Nacos 命名空间 = 环境）
+# zhiwei-dev / zhiwei-test / zhiwei-prod。安装时 nacos-init Job 把三套配置（files/nacos/）导入 Nacos，
+# 已存在的配置不覆盖；服务只读取这里指定的命名空间。
+# 生产环境（默认）要求 HTTPS（刷新令牌 Cookie 只在 HTTPS 下发送）、MySQL 开启 TLS，并关闭 Swagger；
+# 只是在测试集群里用 http 访问时改成 zhiwei-test。
+nacos:
+  namespace: zhiwei-prod
+  # Nacos 开启鉴权时填写（infra.nacos.enabled=false、接入已有的带鉴权 Nacos 时）；Java、AI 服务与导入任务都会带上。
+  # 密码写进 Secret（NACOS_PASSWORD），不进 ConfigMap
+  username: ""
+  password: ""
+
+# ------------------------------------------------------------ 应用服务
+# 业务服务都是无状态的，可以直接调大 replicas；HPA 按 CPU 扩容（autoscaling.enabled）
+java:
+  javaOpts: -XX:MaxRAMPercentage=60 -XX:+ExitOnOutOfMemoryError
+  resources:
+    requests: { cpu: 200m, memory: 768Mi }
+    limits: { memory: 1Gi }
+
+services:
+  gateway:   { replicas: 1, port: 8090 }
+  user:      { replicas: 1, port: 8081 }
+  knowledge: { replicas: 1, port: 8082 }
+  chat:      { replicas: 1, port: 8083 }
+  admin:     { replicas: 1, port: 8085 }
+  ai:
+    replicas: 1
+    port: 8000
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits: { memory: 1Gi }
+  web:
+    replicas: 1
+    port: 80
+    # Ingress Controller 的 Pod 网段：Nginx 只信任来自这里的 X-Forwarded-For，还原真实客户端 IP 做限流
+    trustedProxyCidr: 10.0.0.0/8
+    # 按客户端 IP 的限速（Nginx limit_req，r/s 或 r/m）与每个 IP 的并发连接数
+    rateLimit:
+      api: 30r/s
+      chat: 2r/s
+      auth: 5r/s
+      connPerIp: 50
+      # 允许的瞬时突发请求数（同一毫秒里同时到达的请求超过它会被拒）
+      burstApi: 60
+      burstChat: 4
+      burstAuth: 10
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+  # 只对这些服务开 HPA：网关、对话、AI 服务是流量入口与热点
+  services: [gateway, chat, ai, knowledge]
+
+# 演示数据：安装后用 Job 生成一套模拟企业（约 7 分钟），已有数据时跳过。生产环境保持关闭
+demo:
+  enabled: false
+
+# Prometheus Operator 的 ServiceMonitor（集群里装了 kube-prometheus-stack 时打开）
+serviceMonitor:
+  enabled: false
+  interval: 30s
+
+# ------------------------------------------------------------ 中间件
+# enabled=true：Chart 内置单副本 StatefulSet；false：使用 external 里的地址
+infra:
+  mysql:
+    enabled: true
+    image: mysql:8.0
+    storage: 10Gi
+    resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 1Gi } }
+  redis:
+    enabled: true
+    image: redis:7.4-alpine
+    storage: 2Gi
+    resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 768Mi } }
+  rabbitmq:
+    enabled: true
+    image: rabbitmq:3.12-management-alpine
+    storage: 2Gi
+    resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 512Mi } }
+  elasticsearch:
+    enabled: true
+    # 留空用 <global.imageRegistry>/elasticsearch:9.2.8-ik（官方镜像 + IK 中文分词，随应用镜像一起发布）；
+    # 换成不带 IK 的镜像也能运行，知识服务会退回 standard 分词并告警
+    image: ""
+    storage: 10Gi
+    resources: { requests: { cpu: 200m, memory: 1Gi }, limits: { memory: 1536Mi } }
+  minio:
+    enabled: true
+    image: cgr.dev/chainguard/minio:latest
+    storage: 20Gi
+    resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+  etcd:
+    enabled: true
+    image: quay.io/coreos/etcd:v3.5.18
+    storage: 2Gi
+    resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+  milvus:
+    enabled: true
+    image: milvusdb/milvus:v2.6.4
+    storage: 10Gi
+    resources: { requests: { cpu: 200m, memory: 1Gi }, limits: { memory: 2Gi } }
+  nacos:
+    enabled: true
+    image: nacos/nacos-server:v2.3.2-slim
+    storage: 1Gi
+    resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 1Gi } }
+
+# infra.<组件>.enabled=false 时使用的外部地址
+external:
+  mysql: { host: "", port: 3306 }
+  redis: { host: "", port: 6379 }
+  rabbitmq: { host: "", port: 5672 }
+  elasticsearchUrl: ""        # http://es:9200
+  minioEndpoint: ""           # http://minio:9000（任意 S3 兼容存储）
+  milvusUri: ""               # http://milvus:19530
+  nacosAddr: ""               # nacos:8848

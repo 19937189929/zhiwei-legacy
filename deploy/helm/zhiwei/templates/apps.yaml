@@ -1,0 +1,271 @@
+{{- /*
+应用服务：5 个 Java 服务 + AI 服务 + Web（前端与接入层 Nginx）。全部无状态，可以多副本。
+
+服务发现：Java 之间、Java 与 AI 服务之间经 Nacos 按服务名互相发现（与 compose 一致），
+AI 服务以 Pod IP 注册（REGISTER_IP 取 status.podIP）；Kubernetes Service 只给 Web 和 Ingress 用。
+*/ -}}
+{{- $root := . }}
+{{- $fullname := include "zhiwei.fullname" . }}
+{{- $secret := include "zhiwei.secretName" . }}
+{{- $deps := list (printf "%s:%s" (include "zhiwei.mysqlHost" .) (include "zhiwei.mysqlPort" .))
+                  (printf "%s:%s" (include "zhiwei.redisHost" .) (include "zhiwei.redisPort" .))
+                  (printf "%s:%s" (include "zhiwei.rabbitHost" .) (include "zhiwei.rabbitPort" .))
+                  (include "zhiwei.nacosAddr" .) }}
+
+{{- range $name := list "gateway" "user" "knowledge" "chat" "admin" }}
+{{- $svc := index $root.Values.services $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $name }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" $name) | nindent 4 }}
+  ports: [{ name: http, port: {{ $svc.port }} }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-{{ $name }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  {{- if not (and $root.Values.autoscaling.enabled (has $name $root.Values.autoscaling.services)) }}
+  replicas: {{ $svc.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" $name) | nindent 8 }}
+      annotations:
+        # 配置或密钥变化时滚动重启（Spring 只在启动时读环境变量）
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $root | sha256sum | trunc 16 }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") $root | sha256sum | trunc 16 }}
+    spec:
+      {{- with $root.Values.global.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # 优雅停机：先从 Nacos 注销、处理完在途请求（含 SSE 流），与 server.shutdown=graceful 配合
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        {{- include "zhiwei.waitFor" (dict "targets" $deps) | nindent 8 }}
+        {{- include "zhiwei.waitForNacosConfig" (dict "root" $root) | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "zhiwei.image" (dict "root" $root "name" $name) }}
+          imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
+          envFrom:
+            - configMapRef: { name: {{ $fullname }}-java-env }
+          env:
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MYSQL_PASSWORD" "key" "MYSQL_PASSWORD") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "REDIS_PASSWORD" "key" "REDIS_PASSWORD") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "RABBITMQ_USER" "key" "RABBITMQ_USER") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "RABBITMQ_PASSWORD" "key" "RABBITMQ_PASSWORD") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "JWT_SECRET" "key" "JWT_SECRET") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "INTERNAL_TOKEN" "key" "INTERNAL_TOKEN") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "SEED_ADMIN_PASSWORD" "key" "ADMIN_PASSWORD") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MINIO_ACCESS_KEY" "key" "MINIO_ACCESS_KEY") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "MINIO_SECRET_KEY" "key" "MINIO_SECRET_KEY") | nindent 12 }}
+            - name: NACOS_PASSWORD
+              valueFrom:
+                # optional：使用 secrets.existingSecret 且里面没有这个键时（Nacos 未开启鉴权）照常启动
+                secretKeyRef: { name: {{ include "zhiwei.secretName" $root }}, key: NACOS_PASSWORD, optional: true }
+            {{- if eq $name "chat" }}
+            # 按 Nacos 服务名寻址 AI 服务（@LoadBalanced WebClient 轮询健康实例）
+            - { name: AI_SERVICE_URL, value: http://zhiwei-ai }
+            {{- end }}
+            # 以 Pod IP 注册到 Nacos，其他服务据此直连
+            - name: SPRING_CLOUD_NACOS_DISCOVERY_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+          ports: [{ name: http, containerPort: {{ $svc.port }} }]
+          startupProbe:
+            httpGet: { path: /actuator/health, port: {{ $svc.port }} }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: {{ $svc.port }} }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: {{ $svc.port }} }
+            periodSeconds: 20
+            failureThreshold: 3
+          lifecycle:
+            # 先等几秒让 Ingress / Nacos 摘除本实例，再开始停机，避免停机瞬间仍有新请求进来
+            preStop: { sleep: { seconds: 5 } }
+          resources: {{- toYaml $root.Values.java.resources | nindent 12 }}
+          # Nacos 客户端的配置快照与服务列表缓存：Kubernetes 里容器重启就是新容器，可写层会丢；
+          # emptyDir 跟着 Pod 走，容器崩溃重启后快照还在，Nacos 暂时不可用时照样能启动
+          volumeMounts: [{ name: nacos-snapshot, mountPath: /app/snapshot }]
+      volumes:
+        - { name: nacos-snapshot, emptyDir: {} }
+{{- end }}
+
+{{- /* ---------------------------------------------------------------- AI 服务 */ -}}
+{{- $ai := .Values.services.ai }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-ai
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "ai") | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" "ai") | nindent 4 }}
+  ports: [{ name: http, port: {{ $ai.port }} }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-ai
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "ai") | nindent 4 }}
+spec:
+  {{- if not (and .Values.autoscaling.enabled (has "ai" .Values.autoscaling.services)) }}
+  replicas: {{ $ai.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" "ai") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" "ai") | nindent 8 }}
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") $root | sha256sum | trunc 16 }}
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        {{- $milvus := (include "zhiwei.milvusUri" .) | trimPrefix "http://" }}
+        {{- include "zhiwei.waitFor" (dict "targets" (list $milvus (printf "%s:%s" (include "zhiwei.rabbitHost" .) (include "zhiwei.rabbitPort" .)) (include "zhiwei.nacosAddr" .))) | nindent 8 }}
+        {{- include "zhiwei.waitForNacosConfig" (dict "root" $root) | nindent 8 }}
+      containers:
+        - name: ai
+          image: {{ include "zhiwei.image" (dict "root" $root "name" "ai") }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          env:
+            - { name: TZ, value: {{ .Values.global.timezone | quote }} }
+            - { name: VECTOR_STORE, value: milvus }
+            - { name: MILVUS_URI, value: {{ include "zhiwei.milvusUri" . | quote }} }
+            - { name: NACOS_SERVER_ADDR, value: {{ include "zhiwei.nacosAddr" . | quote }} }
+            - { name: NACOS_NAMESPACE, value: {{ .Values.nacos.namespace | quote }} }
+            - { name: NACOS_USERNAME, value: {{ .Values.nacos.username | quote }} }
+            - name: NACOS_PASSWORD
+              valueFrom:
+                # optional：使用 secrets.existingSecret 且里面没有这个键时（Nacos 未开启鉴权）照常启动
+                secretKeyRef: { name: {{ include "zhiwei.secretName" $root }}, key: NACOS_PASSWORD, optional: true }
+            # 启动时从 Nacos 读 zhiwei-ai.yaml（切块、检索、重排、超时等可调参数）
+            - { name: NACOS_CONFIG_ENABLED, value: "true" }
+            # 以 Pod IP 注册：Java 对话服务经 Nacos 按 zhiwei-ai 发现并直连各个 Pod
+            - name: REGISTER_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            - { name: REGISTER_PORT, value: {{ $ai.port | quote }} }
+            # Nacos 查不到实例时的兜底地址
+            - { name: JAVA_KNOWLEDGE_URL, value: "http://{{ $fullname }}-knowledge:{{ .Values.services.knowledge.port }}" }
+            - { name: JAVA_CHAT_URL, value: "http://{{ $fullname }}-chat:{{ .Values.services.chat.port }}" }
+            - { name: JAVA_USER_URL, value: "http://{{ $fullname }}-user:{{ .Values.services.user.port }}" }
+            # 按企业拉取 Agent 配置（大模型由每家企业在控制台自己接入）
+            - { name: JAVA_ADMIN_URL, value: "http://{{ $fullname }}-admin:{{ .Values.services.admin.port }}" }
+            - { name: RERANK_BASE_URL, value: {{ .Values.ai.rerankBaseUrl | quote }} }
+            - { name: RERANK_MODEL, value: {{ .Values.ai.rerankModel | quote }} }
+            - { name: LEXICON_DIR, value: {{ .Values.ai.lexiconDir | default "" | quote }} }
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "INTERNAL_TOKEN" "key" "INTERNAL_TOKEN") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "RERANK_API_KEY" "key" "RERANK_API_KEY") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "RABBITMQ_USER" "key" "RABBITMQ_USER") | nindent 12 }}
+            {{- include "zhiwei.secretEnv" (dict "root" $root "env" "RABBITMQ_PASSWORD" "key" "RABBITMQ_PASSWORD") | nindent 12 }}
+            # 用上面两个变量拼 AMQP 地址（Kubernetes 的 $(VAR) 展开），密码不出现在 Pod 定义里
+            - name: RABBITMQ_URL
+              value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@{{ include "zhiwei.rabbitHost" . }}:{{ include "zhiwei.rabbitPort" . }}/"
+          ports: [{ name: http, containerPort: {{ $ai.port }} }]
+          readinessProbe:
+            httpGet: { path: /health, port: {{ $ai.port }} }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: {{ $ai.port }} }
+            periodSeconds: 20
+          lifecycle:
+            preStop: { sleep: { seconds: 5 } }
+          resources: {{- toYaml $ai.resources | nindent 12 }}
+          # 运行时配置副本与本地索引：多副本共享 Milvus 后只剩配置副本，emptyDir 即可（重启后从 Java 重新同步）
+          volumeMounts: [{ name: data, mountPath: /app/data }]
+      volumes:
+        - name: data
+          emptyDir: {}
+
+{{- /* ---------------------------------------------------------------- Web（前端 + 接入层 Nginx） */ -}}
+{{- $web := .Values.services.web }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-web
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "web") | nindent 4 }}
+spec:
+  selector: {{- include "zhiwei.selector" (dict "root" $root "component" "web") | nindent 4 }}
+  ports: [{ name: http, port: 80, targetPort: {{ $web.port }} }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-web
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" "web") | nindent 4 }}
+spec:
+  replicas: {{ $web.replicas }}
+  selector:
+    matchLabels: {{- include "zhiwei.selector" (dict "root" $root "component" "web") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "zhiwei.labels" (dict "root" $root "component" "web") | nindent 8 }}
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: web
+          image: {{ include "zhiwei.image" (dict "root" $root "name" "web") }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          env:
+            - { name: TZ, value: {{ .Values.global.timezone | quote }} }
+            # 上游必须写完整域名：nginx 自己的 resolver 不使用 resolv.conf 里的 search 域，
+            # 短名 zhiwei-gateway 在 Kubernetes 里解析不了（Docker 的内置 DNS 能直接解析短名，所以 compose 不受影响）
+            - { name: GATEWAY_UPSTREAM, value: "{{ $fullname }}-gateway.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}:{{ .Values.services.gateway.port }}" }
+            - { name: AI_UPSTREAM, value: "{{ $fullname }}-ai.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}:{{ $ai.port }}" }
+            - { name: MINIO_UPSTREAM, value: {{ include "zhiwei.minioUpstream" . | quote }} }
+            - { name: TRUSTED_PROXY_CIDR, value: {{ $web.trustedProxyCidr | quote }} }
+            # 按客户端 IP 的限速与连接数；模板里引用了这几个变量，必须都有值
+            - { name: NGINX_RATE_API, value: {{ $web.rateLimit.api | quote }} }
+            - { name: NGINX_RATE_CHAT, value: {{ $web.rateLimit.chat | quote }} }
+            - { name: NGINX_RATE_AUTH, value: {{ $web.rateLimit.auth | quote }} }
+            - { name: NGINX_CONN_PER_IP, value: {{ $web.rateLimit.connPerIp | quote }} }
+            - { name: NGINX_BURST_API, value: {{ $web.rateLimit.burstApi | quote }} }
+            - { name: NGINX_BURST_CHAT, value: {{ $web.rateLimit.burstChat | quote }} }
+            - { name: NGINX_BURST_AUTH, value: {{ $web.rateLimit.burstAuth | quote }} }
+          ports: [{ name: http, containerPort: {{ $web.port }} }]
+          readinessProbe:
+            httpGet: { path: /index.html, port: {{ $web.port }} }
+            periodSeconds: 10
+          resources: {{- toYaml $web.resources | nindent 12 }}
+
+{{- /* ---------------------------------------------------------------- HPA */ -}}
+{{- if .Values.autoscaling.enabled }}
+{{- range $name := .Values.autoscaling.services }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullname }}-{{ $name }}
+  labels: {{- include "zhiwei.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $fullname }}-{{ $name }}
+  minReplicas: {{ $root.Values.autoscaling.minReplicas }}
+  maxReplicas: {{ $root.Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $root.Values.autoscaling.targetCPUUtilizationPercentage }} }
+{{- end }}
+{{- end }}

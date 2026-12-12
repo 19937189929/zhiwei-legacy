@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  企业 / 部门月度用量。写入显式带 tenant_id（结算可能发生在任意上下文），读取的租户条件由拦截器追加，
+  结算时读取企业用量的查询在 mapper 方法上关闭了拦截、显式按租户过滤。
+-->
+<mapper namespace="com.zhiwei.agent.user.mapper.QuotaPoolMapper">
+
+    <!-- 部门路径上每一级都 +tokens：研发中心的用量 = 研发中心本身 + 前端组 + 后端组 -->
+    <insert id="addDeptUsage">
+        INSERT INTO sys_dept_usage (dept_id, period, tenant_id, used_tokens) VALUES
+        <foreach collection="deptIds" item="d" separator=",">(#{d}, #{period}, #{tenantId}, #{tokens})</foreach>
+        ON DUPLICATE KEY UPDATE used_tokens = used_tokens + VALUES(used_tokens)
+    </insert>
+
+    <insert id="addTenantUsage">
+        INSERT INTO sys_tenant_usage (tenant_id, period, used_tokens) VALUES (#{tenantId}, #{period}, #{tokens})
+        ON DUPLICATE KEY UPDATE used_tokens = used_tokens + VALUES(used_tokens)
+    </insert>
+
+    <select id="selectDeptUsage" resultType="com.zhiwei.agent.user.mapper.row.IdCount">
+        SELECT dept_id AS id, used_tokens AS cnt FROM sys_dept_usage
+        WHERE period = #{period} AND dept_id IN
+        <foreach collection="deptIds" item="d" open="(" separator="," close=")">#{d}</foreach>
+    </select>
+
+    <select id="selectTenantDeptUsage" resultType="com.zhiwei.agent.user.mapper.row.IdCount">
+        SELECT dept_id AS id, used_tokens AS cnt FROM sys_dept_usage WHERE period = #{period}
+    </select>
+
+    <select id="selectTenantUsage" resultType="long">
+        SELECT COALESCE(MAX(used_tokens), 0) FROM sys_tenant_usage WHERE tenant_id = #{tenantId} AND period = #{period}
+    </select>
+
+
+    <!-- 额度结算记录：以助手消息 ID 为主键，重复投递时主键冲突（调用方捕获 DuplicateKeyException 跳过记账）。
+         不用 ON DUPLICATE KEY UPDATE 再看影响行数：MySQL 驱动默认 useAffectedRows=false，
+         返回的是"匹配到的行数"，主键冲突、什么都没改时仍然返回 1，会把重复消息当成新消息再记一次账 -->
+    <insert id="insertSettlement">
+        INSERT INTO sys_quota_settlement (message_id, tenant_id, user_id, reservation_id, tokens, period)
+        VALUES (#{messageId}, #{tenantId}, #{userId}, #{reservationId}, #{tokens}, #{period})
+    </insert>
+
+</mapper>

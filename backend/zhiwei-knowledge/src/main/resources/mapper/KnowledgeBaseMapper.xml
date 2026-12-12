@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  knowledge_base 的复杂 SQL：原子计数、可见性过滤、带统计的概况。
+  租户条件由拦截器追加（kb、关联的 kb_document 都会各自带上 tenant_id），所以这里只写业务条件。
+  只访问本服务自己的表：创建者 / 部门名称是 knowledge_base 上的冗余列（由 directory.changed 事件同步），
+  不再 JOIN 账号域的 sys_user / sys_dept——否则账号服务一旦拆库，这里就会失效。
+-->
+<mapper namespace="com.zhiwei.agent.knowledge.mapper.KnowledgeBaseMapper">
+
+    <!--
+      原子增减文档计数。GREATEST(0, ...) 防止重复删除把计数减成负数：
+      用户连点两次删除、或删除请求超时后重试，都会让同一个文档的 -1 执行两次。
+    -->
+    <update id="changeDocumentCount">
+        UPDATE knowledge_base
+        SET document_count = GREATEST(0, document_count + #{delta})
+        WHERE id = #{id} AND deleted = 0
+    </update>
+
+    <!--
+      可见性条件：自己创建 ∪ 全公司可见 ∪ 部门可见且所属部门在读者的部门路径上。
+      "部门路径"是根 → 读者本部门的 ID 列表，所以上级部门共享的库，下级部门的人都能看到；
+      反过来下级部门共享的库，上级部门的普通成员看不到（管理者另由数据范围授权，不走这里）。
+    -->
+    <sql id="readableCondition">
+        kb.deleted = 0
+        AND (
+            kb.owner_id = #{userId}
+            OR kb.visibility = 'TENANT'
+            <if test="pathIds != null and pathIds.size() > 0">
+                OR (kb.visibility = 'DEPT' AND kb.dept_id IN
+                    <foreach collection="pathIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>)
+            </if>
+        )
+    </sql>
+
+    <select id="selectReadable" resultType="com.zhiwei.agent.knowledge.dto.KnowledgeBaseRow">
+        SELECT kb.id, kb.owner_id, kb.dept_id, kb.visibility, kb.name, kb.description, kb.document_count,
+               kb.created_at, kb.updated_at, kb.dept_name, kb.owner_name
+        FROM knowledge_base kb
+        WHERE <include refid="readableCondition"/>
+        <if test="tab == 'mine'">AND kb.owner_id = #{userId}</if>
+        <if test="tab == 'shared'">AND kb.owner_id <![CDATA[<>]]> #{userId}</if>
+        ORDER BY kb.updated_at DESC
+    </select>
+
+    <select id="selectReadableIds" resultType="java.lang.Long">
+        SELECT kb.id FROM knowledge_base kb WHERE <include refid="readableCondition"/>
+    </select>
+
+    <!--
+      条件聚合：SUM(CASE WHEN ...) 在一次扫描里同时算出可检索数与失败数；
+      LEFT JOIN 保证没有文档的知识库也出现在结果里；文档表的 deleted = 0 写在 ON 而不是 WHERE，
+      否则 LEFT JOIN 会退化成 INNER JOIN。
+    -->
+    <select id="selectWithReadyCount" resultType="com.zhiwei.agent.knowledge.dto.UserBaseRow">
+        SELECT kb.id                                                             AS id,
+               kb.name                                                           AS name,
+               kb.document_count                                                 AS documentCount,
+               COALESCE(SUM(CASE WHEN d.status = 'READY' THEN 1 ELSE 0 END), 0)  AS readyDocuments,
+               COALESCE(SUM(CASE WHEN d.status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedDocuments,
+               kb.visibility                                                     AS visibility,
+               (kb.owner_id = #{userId})                                         AS mine,
+               MAX(kb.updated_at)                                                AS updatedAt
+        FROM knowledge_base kb
+        LEFT JOIN kb_document d ON d.kb_id = kb.id AND d.deleted = 0
+        WHERE <include refid="readableCondition"/>
+        GROUP BY kb.id, kb.name, kb.document_count, kb.visibility, kb.owner_id
+        ORDER BY updatedAt DESC
+    </select>
+
+
+    <!-- 知识库行锁。上传文档与删除知识库都先拿这把锁（加锁顺序一致，不会互相死锁）：
+         删除在锁内统计文档、软删除；上传在锁内插入文档、计数 +1。两者串行，
+         不会出现"删除时没看到正在上传的文档，库删掉后留下孤儿文档"。返回 null 表示知识库不存在或已删除 -->
+    <select id="lockForUpdate" resultType="java.lang.Long">
+        SELECT id FROM knowledge_base WHERE id = #{id} AND deleted = 0 FOR UPDATE
+    </select>
+
+</mapper>

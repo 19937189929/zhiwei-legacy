@@ -1,0 +1,12 @@
+# 统一换行符：Windows 上克隆时 Git 默认会把 LF 转成 CRLF，shell 脚本和容器里读取的配置会因此报错
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+# 二进制文件不做换行转换
+*.pdf binary
+*.docx binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.jar binary

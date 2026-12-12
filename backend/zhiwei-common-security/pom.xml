@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.zhiwei</groupId>
+        <artifactId>zhiwei-agent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>zhiwei-common-security</artifactId>
+    <description>功能权限与数据权限：授权快照（Redis + 版本号）、@RequirePermission 切面、数据范围过滤条件</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-common-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zhiwei</groupId>
+            <artifactId>zhiwei-api</artifactId>
+        </dependency>
+        <!-- 授权快照失效需要在事务提交后再做一次（TransactionSynchronization） -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-tx</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aspectj</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

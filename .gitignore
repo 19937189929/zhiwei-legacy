@@ -1,0 +1,43 @@
+# ---------- Java / Maven ----------
+backend/**/target/
+*.class
+*.log
+logs/
+
+# ---------- Python ----------
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+ai-service/.env
+ai-service/data/
+ai-service/.testdata/
+
+# ---------- Node / 前端 ----------
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# ---------- 运行时数据 ----------
+data/
+*.pid
+
+# ---------- IDE / 系统 ----------
+.idea/
+.claude/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ---------- 本地环境 ----------
+.env
+*.local
+
+# TypeScript 增量构建信息
+*.tsbuildinfo
+
+# 数据备份（scripts/backup.sh）
+backups/
+

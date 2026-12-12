@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  修订任务的复杂查询。定时扫描运行在系统上下文、跨全部租户（mapper 方法上关闭了租户拦截），
+  "没有未完成的同类任务"用 NOT EXISTS 子查询表达，扫描结果天然去重，重复执行不会建出重复任务。
+-->
+<mapper namespace="com.zhiwei.agent.knowledge.mapper.KbRevisionTaskMapper">
+
+    <sql id="taskColumns">
+        t.id, t.tenant_id, t.kb_id, t.document_id, t.gap_id, t.title, t.reason, t.detail, t.status, t.assignee_id,
+        t.creator_id, t.due_at, t.escalated, t.resolution, t.created_at, t.updated_at, t.finished_at
+    </sql>
+
+    <!-- 数据权限：任务所属知识库的部门在范围内，或者任务就是派给自己的 -->
+    <select id="pageForConsole" resultType="com.zhiwei.agent.knowledge.entity.KbRevisionTask">
+        SELECT <include refid="taskColumns"/>
+        FROM kb_revision_task t
+        LEFT JOIN knowledge_base kb ON kb.id = t.kb_id
+        <where>
+            <!-- ACTIVE = 待处理 + 处理中（"待处理"页签）。前端不能先分页再过滤，条数、总数、页码都会对不上 -->
+            <if test="status == 'ACTIVE'">t.status IN ('OPEN', 'IN_PROGRESS')</if>
+            <if test="status != null and status != '' and status != 'ACTIVE'">t.status = #{status}</if>
+            <if test="reason != null and reason != ''">AND t.reason = #{reason}</if>
+            <if test="scope != null and !scope.all">
+                AND (t.assignee_id = #{scope.userId}
+                <if test="scope.deptIds.size() > 0">
+                    OR kb.dept_id IN
+                    <foreach collection="scope.deptIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+                </if>
+                )
+            </if>
+        </where>
+        <include refid="taskOrder"/>
+    </select>
+
+    <!-- 工作台"我的任务"。不能用 orderByAsc(status)：字母序是 CLOSED < DONE < IN_PROGRESS < OPEN，
+         已关闭的任务会排在最前面，待处理的反而沉到最后（任务多了以后第一页全是历史任务） -->
+    <select id="pageMine" resultType="com.zhiwei.agent.knowledge.entity.KbRevisionTask">
+        SELECT <include refid="taskColumns"/>
+        FROM kb_revision_task t
+        WHERE t.assignee_id = #{assigneeId}
+        <if test="status == 'ACTIVE'">AND t.status IN ('OPEN', 'IN_PROGRESS')</if>
+        <if test="status != null and status != '' and status != 'ACTIVE'">AND t.status = #{status}</if>
+        <include refid="taskOrder"/>
+    </select>
+
+    <!-- 未完成的在前（待处理 → 处理中），组内按截止时间从早到晚，最紧急的在最上面；
+         已完成 / 已关闭在后，按完成时间从新到旧 -->
+    <sql id="taskOrder">
+        ORDER BY FIELD(t.status, 'OPEN', 'IN_PROGRESS', 'DONE', 'CLOSED'),
+                 CASE WHEN t.status IN ('OPEN', 'IN_PROGRESS') THEN t.due_at END,
+                 t.finished_at DESC, t.id DESC
+    </sql>
+
+    <sql id="docColumns">
+        d.id, d.tenant_id, d.kb_id, d.owner_id, d.title, d.status, d.security_level, d.expire_at,
+        d.cite_count, d.neg_count, d.version_no, d.version_group_id
+    </sql>
+
+    <select id="selectNegativeCandidates" resultType="com.zhiwei.agent.knowledge.entity.KbDocument">
+        SELECT <include refid="docColumns"/>
+        FROM kb_document d
+        WHERE d.deleted = 0 AND d.status = 'READY'
+          AND d.cite_count <![CDATA[>=]]> #{minCites}
+          AND d.neg_count * 100 <![CDATA[>=]]> d.cite_count * #{minRatioPercent}
+          AND NOT EXISTS (SELECT 1 FROM kb_revision_task x
+                          WHERE x.document_id = d.id AND x.reason = 'NEGATIVE_FEEDBACK'
+                            AND x.status IN ('OPEN', 'IN_PROGRESS'))
+    </select>
+
+    <select id="selectExpiringCandidates" resultType="com.zhiwei.agent.knowledge.entity.KbDocument">
+        SELECT <include refid="docColumns"/>
+        FROM kb_document d
+        WHERE d.deleted = 0 AND d.status = 'READY'
+          AND d.expire_at <![CDATA[>]]> #{now} AND d.expire_at <![CDATA[<=]]> #{before}
+          AND NOT EXISTS (SELECT 1 FROM kb_revision_task x
+                          WHERE x.document_id = d.id AND x.reason IN ('EXPIRING', 'EXPIRED')
+                            AND x.status IN ('OPEN', 'IN_PROGRESS'))
+    </select>
+
+    <select id="selectExpiredCandidates" resultType="com.zhiwei.agent.knowledge.entity.KbDocument">
+        SELECT <include refid="docColumns"/>
+        FROM kb_document d
+        WHERE d.deleted = 0 AND d.status = 'READY'
+          AND d.expire_at <![CDATA[<=]]> #{now}
+          AND NOT EXISTS (SELECT 1 FROM kb_revision_task x
+                          WHERE x.document_id = d.id AND x.reason = 'EXPIRED'
+                            AND x.status IN ('OPEN', 'IN_PROGRESS'))
+    </select>
+
+    <select id="selectOverdue" resultType="com.zhiwei.agent.knowledge.entity.KbRevisionTask">
+        SELECT <include refid="taskColumns"/>
+        FROM kb_revision_task t
+        WHERE t.status IN ('OPEN', 'IN_PROGRESS') AND t.escalated = 0 AND t.due_at <![CDATA[<]]> #{now}
+    </select>
+
+    <update id="markEscalated">
+        UPDATE kb_revision_task SET escalated = 1 WHERE id = #{id} AND escalated = 0
+    </update>
+
+
+    <!-- 状态流转 CAS：只有当前状态仍是读到的状态时才更新。
+         否则用户点"开始"的同时任务被系统自动完成（上传了新版本），整行写回会把已完成的任务重新打开 -->
+    <update id="transition">
+        UPDATE kb_revision_task
+        SET status = #{target},
+            resolution = #{resolution},
+            finished_at = CASE WHEN #{target} IN ('DONE', 'CLOSED') THEN NOW() ELSE finished_at END
+        WHERE id = #{id} AND status = #{expected}
+    </update>
+
+</mapper>

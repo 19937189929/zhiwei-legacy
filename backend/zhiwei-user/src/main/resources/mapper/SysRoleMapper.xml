@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 角色与用户的关联查询。sys_user_role 是平台表，租户条件落在 sys_role / sys_user 上。 -->
+<mapper namespace="com.zhiwei.agent.user.mapper.SysRoleMapper">
+
+    <select id="selectRolesOfUser" resultType="com.zhiwei.agent.user.entity.SysRole">
+        SELECT r.id, r.tenant_id, r.code, r.name, r.data_scope, r.max_security_level, r.built_in, r.status, r.sort, r.remark,
+               r.created_at, r.updated_at, r.deleted
+        FROM sys_user_role ur
+        JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0
+        WHERE ur.user_id = #{userId}
+        ORDER BY r.sort, r.id
+    </select>
+
+    <select id="selectRolesOfUsers" resultType="com.zhiwei.agent.user.mapper.row.UserRoleRow">
+        SELECT ur.user_id, r.id AS role_id, r.code, r.name
+        FROM sys_user_role ur
+        JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0
+        WHERE ur.user_id IN
+        <foreach collection="userIds" item="uid" open="(" separator="," close=")">#{uid}</foreach>
+        ORDER BY r.sort, r.id
+    </select>
+
+    <!-- 成员数只统计未删除的用户；派生表聚合后 LEFT JOIN，没有成员的角色计 0。 -->
+    <select id="selectWithUserCount" resultType="com.zhiwei.agent.user.mapper.row.RoleRow">
+        SELECT r.id, r.code, r.name, r.data_scope, r.max_security_level, r.built_in, r.status, r.sort, r.remark,
+               COALESCE(c.cnt, 0) AS user_count
+        FROM sys_role r
+        LEFT JOIN (
+            SELECT ur.role_id, COUNT(*) AS cnt
+            FROM sys_user_role ur
+            JOIN sys_user u ON u.id = ur.user_id AND u.deleted = 0
+            GROUP BY ur.role_id
+        ) c ON c.role_id = r.id
+        WHERE r.deleted = 0
+        ORDER BY r.sort, r.id
+    </select>
+
+</mapper>

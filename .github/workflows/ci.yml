@@ -1,0 +1,102 @@
+# 每次推送与 PR：后端单测、AI 服务单测、前端类型检查与构建、编排文件校验。
+# 这些检查都不依赖中间件（连真实 Milvus 的测试在没有 Milvus 时自动跳过）。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: 单元测试
+        working-directory: backend
+        run: mvn -B -ntp test
+
+  ai-service:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ai-service/requirements.txt
+      - name: 安装依赖
+        working-directory: ai-service
+        run: pip install -r requirements.txt
+      - name: 单元测试
+        working-directory: ai-service
+        run: python -m pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 类型检查与构建
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验编排文件
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.ports.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.ports.yml -f docker-compose.dev.yml config --quiet
+          docker compose --profile monitor --profile trace --profile tools --profile demo config --quiet
+          bash -n start.sh
+          sh -n deploy/backend-entrypoint.sh
+          sh -n deploy/skywalking/fetch-agent.sh
+          sh -n deploy/nacos/import.sh
+      - name: 校验 Nacos 配置（三套环境结构一致）
+        run: |
+          pip install pyyaml
+          python deploy/nacos/check.py
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: 校验 Helm Chart
+        run: |
+          # Chart 里的 SQL / 配置必须与 deploy/ 下的源文件一致
+          bash deploy/helm/sync-files.sh --check
+          helm lint deploy/helm/zhiwei
+          # 默认值、接入外部中间件、开启 HPA 与演示数据三种组合都要能渲染
+          helm template t deploy/helm/zhiwei > /dev/null
+          helm template t deploy/helm/zhiwei --set nacos.namespace=zhiwei-test > /dev/null
+          helm template t deploy/helm/zhiwei --set autoscaling.enabled=true --set demo.enabled=true \
+            --set serviceMonitor.enabled=true > /dev/null
+          helm template t deploy/helm/zhiwei \
+            --set infra.mysql.enabled=false --set external.mysql.host=db \
+            --set infra.redis.enabled=false --set external.redis.host=redis \
+            --set infra.rabbitmq.enabled=false --set external.rabbitmq.host=mq \
+            --set infra.elasticsearch.enabled=false --set external.elasticsearchUrl=http://es:9200 \
+            --set infra.minio.enabled=false --set external.minioEndpoint=http://s3:9000 \
+            --set infra.milvus.enabled=false --set external.milvusUri=http://milvus:19530 \
+            --set infra.nacos.enabled=false --set external.nacosAddr=nacos:8848 > /dev/null

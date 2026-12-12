@@ -1,0 +1,32 @@
+# 本地开发：容器里只跑基础设施，5 个 Java 服务与 Python AI 服务在宿主机运行（便于断点调试、热更新）。
+#
+#   docker compose -f docker-compose.yml -f docker-compose.ports.yml -f docker-compose.dev.yml up -d
+#   或：./start.sh --dev
+#
+# 需要同时叠加 docker-compose.ports.yml：宿主机上的服务通过 127.0.0.1 的这些端口连接中间件
+# （与各服务 application.yml / ai-service 配置里的默认地址一致）。需要 Docker Compose 2.24+（!reset 语法）。
+# Nginx 改为挂载宿主机的 frontend/dist（先执行 npm run build），反代到宿主机上的网关。
+services:
+  gateway: { scale: 0 }
+  user: { scale: 0 }
+  knowledge: { scale: 0 }
+  chat: { scale: 0 }
+  admin: { scale: 0 }
+  ai: { scale: 0 }
+
+  nginx:
+    image: nginx:1.27-alpine
+    build: !reset null
+    depends_on: !reset {}
+    environment:
+      GATEWAY_UPSTREAM: host.docker.internal:8090
+      AI_UPSTREAM: host.docker.internal:8000
+      MINIO_UPSTREAM: minio:9000
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+      TRUSTED_PROXY_CIDR: 127.0.0.1/32
+      NGINX_ENVSUBST_FILTER: ^(GATEWAY_UPSTREAM|AI_UPSTREAM|MINIO_UPSTREAM|NGINX_LOCAL_RESOLVERS|TRUSTED_PROXY_CIDR)$
+    volumes:
+      - ./deploy/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./frontend/dist:/usr/share/nginx/html:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

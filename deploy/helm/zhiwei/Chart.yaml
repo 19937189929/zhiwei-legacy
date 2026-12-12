@@ -1,0 +1,9 @@
+apiVersion: v2
+name: zhiwei
+description: 知微 · 企业文档知识智能体平台（Spring Cloud 微服务 + Python RAG/Agent + React）
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.27.0-0"
+keywords: [rag, agent, mcp, knowledge-base, spring-cloud, milvus]
+home: https://github.com/19937189929/zhiwei

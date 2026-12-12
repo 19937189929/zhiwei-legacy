@@ -1,0 +1,65 @@
+# 账号服务：账号、登录鉴权、刷新令牌、月度额度、站内通知。
+#
+# 本文件只保留"跟着代码一起发布"的配置：端口、服务名、Nacos 连接、MyBatis 映射规则。
+# 数据库 / Redis / MQ 地址、令牌有效期、额度、熔断等按环境区分的配置都在 Nacos 配置中心，
+# 按命名空间（zhiwei-dev / zhiwei-test / zhiwei-prod）区分环境，初始内容见 deploy/nacos/<环境>/。
+server:
+  port: 8081
+  # 优雅停机：收到停止信号后不再接新请求，等进行中的请求处理完再退出
+  shutdown: graceful
+
+spring:
+  # 虚拟线程（JDK 21）：Tomcat 每个请求、@Scheduled、RabbitMQ 监听器都跑在虚拟线程上。
+  # 本服务是 IO 密集型（MySQL、Redis、Feign、MQ），阻塞时虚拟线程让出载体线程，并发不再受 200 个 Tomcat 线程限制；
+  # 真正的并发上限由下游资源决定：Hikari 连接池、对话的流式并发舱壁（Semaphore）、各业务线程池的有界队列。
+  threads:
+    virtual:
+      enabled: true
+  application:
+    # 服务名，同时是 Nacos 注册名，网关路由和 Feign 客户端都按这个名字寻址
+    name: zhiwei-user
+  config:
+    # 从 Nacos 依次导入：全部 Java 服务共用 -> 业务服务共用 -> 本服务，后导入的覆盖先导入的同名项。
+    # 不加 optional：配置中心里缺配置时直接启动失败并报出缺的是哪一份，而不是带着残缺配置跑起来
+    import:
+      - nacos:zhiwei-common.yaml
+      - nacos:zhiwei-service-common.yaml
+      - nacos:zhiwei-user.yaml
+  cloud:
+    nacos:
+      server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+      # Nacos 开启鉴权时填写；未开启时留空
+      username: ${NACOS_USERNAME:}
+      password: ${NACOS_PASSWORD:}
+      discovery:
+        # 命名空间即环境：zhiwei-dev / zhiwei-test / zhiwei-prod。注册与配置用同一个，环境之间互相看不见
+        namespace: ${NACOS_NAMESPACE:zhiwei-dev}
+        # Nacos 暂时不可用时照常启动（默认 fail-fast 会让整个服务启动失败）：注册请求由 Nacos 客户端缓存，
+        # 连上后自动补注册；配置从本地快照读取（/app/nacos，见 deploy/backend-entrypoint.sh）
+        fail-fast: false
+        # 启动时先用本地缓存的服务列表，Nacos 不可用期间也能调用其他服务
+        naming-load-cache-at-start: true
+      config:
+        namespace: ${NACOS_NAMESPACE:zhiwei-dev}
+        group: DEFAULT_GROUP
+        file-extension: yaml
+
+mybatis-plus:
+  # 手写 SQL 全部放在 resources/mapper 下，接口只保留方法签名；显式声明，避免依赖默认值
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    # 列名 created_at 自动映射到字段 createdAt
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      # 逻辑删除：deleted = 1 表示已删除，查询时自动追加 deleted = 0 条件
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+      # 主键默认用雪花算法生成，不依赖数据库自增，插入前就能拿到 ID
+      id-type: assign_id
+
+# 接口文档：http://localhost:8081/swagger-ui.html（是否开启由配置中心的 springdoc.api-docs.enabled 决定）
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

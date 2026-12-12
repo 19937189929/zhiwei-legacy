@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  事务消息表的状态流转。每条 UPDATE 都把"当前状态"写进 WHERE，返回影响行数作为裁决：
+  并发的两个发送者只有一个能把 PENDING 改成 SENDING，回写结果时也不会覆盖别人的状态。
+-->
+<mapper namespace="com.zhiwei.agent.common.outbox.OutboxMessageMapper">
+
+    <update id="claim">
+        UPDATE sys_outbox_message
+        SET status = 'SENDING', claimed_at = #{now}
+        WHERE id = #{id}
+          AND ((status = 'PENDING' AND next_retry_at <![CDATA[<=]]> #{now})
+               OR (status = 'SENDING' AND claimed_at <![CDATA[<]]> #{staleBefore}))
+    </update>
+
+    <update id="markSent">
+        UPDATE sys_outbox_message
+        SET status = 'SENT', sent_at = #{now}, last_error = NULL
+        WHERE id = #{id} AND status = 'SENDING'
+    </update>
+
+    <!--
+      attempts + 1 与"是否超过上限"在同一条语句里判断，不需要先查次数。
+      MySQL 单表 UPDATE 按书写顺序赋值，后面的表达式读到的是前面已改过的值，所以 status 必须写在 attempts 之前。
+    -->
+    <update id="markFailed">
+        UPDATE sys_outbox_message
+        SET status = IF(attempts + 1 <![CDATA[>=]]> #{maxAttempts}, 'FAILED', 'PENDING'),
+            attempts = attempts + 1,
+            next_retry_at = #{nextRetryAt},
+            last_error = #{error}
+        WHERE id = #{id} AND status = 'SENDING'
+    </update>
+
+</mapper>

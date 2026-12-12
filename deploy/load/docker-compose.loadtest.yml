@@ -1,0 +1,14 @@
+# 压测专用的 compose 覆盖文件：临时放宽 Nginx 的按 IP 限速与连接数。
+# 压测流量全部来自 k6 一个容器的 IP，不放宽的话测到的是 Nginx 的限流，而不是系统本身的容量。
+# 由 scripts/load/run_load.py 自动叠加与撤销，平时不要用：
+#   docker compose -f docker-compose.yml [-f docker-compose.ports.yml] -f deploy/load/docker-compose.loadtest.yml up -d --no-deps nginx
+services:
+  nginx:
+    environment:
+      NGINX_RATE_API: 100000r/s
+      NGINX_RATE_CHAT: 100000r/s
+      NGINX_RATE_AUTH: 100000r/s
+      NGINX_CONN_PER_IP: "60000"   # nginx 上限 65535
+      NGINX_BURST_API: "100000"
+      NGINX_BURST_CHAT: "100000"
+      NGINX_BURST_AUTH: "100000"

@@ -1,0 +1,107 @@
+# 打标签（v1.2.3）时构建 8 个镜像（amd64 + arm64，含演示数据镜像）推送到 GitHub Container Registry，并发布 Helm Chart。
+# 用户在 .env 中设置 ZHIWEI_IMAGE_PREFIX=ghcr.io/19937189929/zhiwei、ZHIWEI_VERSION=1.2.3，
+# 执行 ./start.sh --pull 即可直接拉取镜像启动，不需要在本机编译。
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gateway, dockerfile: deploy/backend.Dockerfile, context: ., module: zhiwei-gateway }
+          - { name: user, dockerfile: deploy/backend.Dockerfile, context: ., module: zhiwei-user }
+          - { name: knowledge, dockerfile: deploy/backend.Dockerfile, context: ., module: zhiwei-knowledge }
+          - { name: chat, dockerfile: deploy/backend.Dockerfile, context: ., module: zhiwei-chat }
+          - { name: admin, dockerfile: deploy/backend.Dockerfile, context: ., module: zhiwei-admin }
+          - { name: ai, dockerfile: ai-service/Dockerfile, context: ai-service, module: "" }
+          - { name: web, dockerfile: deploy/web.Dockerfile, context: ., module: "" }
+          # ES + IK 中文分词：标签按 ES 版本而不是应用版本，见下方 tags
+          - { name: elasticsearch, dockerfile: deploy/elasticsearch.Dockerfile, context: ., module: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          version="${GITHUB_REF_NAME#v}"
+          [ "${GITHUB_REF_TYPE}" = tag ] || version=edge
+          # ES 镜像按 ES 版本打标签，Helm 默认引用 elasticsearch:9.2.8-ik
+          [ "${{ matrix.name }}" = elasticsearch ] && version=9.2.8-ik
+          echo "image=ghcr.io/${owner}/zhiwei/${{ matrix.name }}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          build-args: |
+            MODULE=${{ matrix.module }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+            ${{ steps.meta.outputs.image }}:latest
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  # 演示数据镜像 = ai 镜像 + 演示脚本与语料，供 Helm 的演示数据 Job 使用；依赖 ai 镜像先推送
+  seed-image:
+    needs: images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          version="${GITHUB_REF_NAME#v}"
+          [ "${GITHUB_REF_TYPE}" = tag ] || version=edge
+          echo "prefix=ghcr.io/${owner}/zhiwei" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/seed.Dockerfile
+          build-args: |
+            AI_IMAGE=${{ steps.meta.outputs.prefix }}/ai:${{ steps.meta.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.prefix }}/seed:${{ steps.meta.outputs.version }}
+            ${{ steps.meta.outputs.prefix }}/seed:latest
+
+  # Helm Chart 打包后作为 OCI 制品推送：helm install zhiwei oci://ghcr.io/19937189929/zhiwei/charts/zhiwei
+  chart:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          version="${GITHUB_REF_NAME#v}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package deploy/helm/zhiwei --version "$version" --app-version "$version"
+          helm push "zhiwei-${version}.tgz" "oci://ghcr.io/${owner}/zhiwei/charts"

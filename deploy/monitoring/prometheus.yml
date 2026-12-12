@@ -1,0 +1,41 @@
+# 知微 · Prometheus 抓取配置（docker compose --profile monitor up -d）
+#
+# 抓取目标全部用 compose 网络里的服务名，不依赖宿主机端口：
+#   Java 服务：Micrometer 的 /actuator/prometheus（JVM、HTTP、Hikari 连接池、RabbitMQ、Resilience4j 熔断器、业务线程池）
+#   AI 服务：  /metrics（检索、重排、工具调用、回答耗时与 Token、MCP）
+#   RabbitMQ：自带的 rabbitmq_prometheus 插件，按队列的积压与死信
+#   Milvus：  自带的 /metrics
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: java
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["gateway:8090", "user:8081", "knowledge:8082", "chat:8083", "admin:8085"]
+
+  - job_name: ai
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ai:8000"]
+
+  - job_name: rabbitmq
+    # detailed 端点按队列给出积压量；只取需要的两个指标族，避免指标过多
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count]
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+
+  - job_name: milvus
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["milvus:9091"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

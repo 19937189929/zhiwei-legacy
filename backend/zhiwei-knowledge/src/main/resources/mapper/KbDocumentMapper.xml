@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  kb_document 的复杂 SQL：聚合、带状态条件的原子更新、引用质量累加、动态条件 + 数据权限分页。
+  按知识库 / 状态的简单计数、去重查找、全量 ID 等单表查询在 Service 里用 Lambda 条件构造器。
+  约定：
+  1. 所有查询显式带 deleted = 0 —— 自定义语句不经过 MyBatis-Plus 的逻辑删除插件；
+  2. 聚合查询用 COALESCE 兜底，避免空表时返回 NULL；
+  3. 状态、角色等枚举值以字符串绑定，不接受拼接，杜绝注入。
+-->
+<mapper namespace="com.zhiwei.agent.knowledge.mapper.KbDocumentMapper">
+
+    <!-- 列表 / 详情共用的列，避免 SELECT * 把大字段带出来 -->
+    <sql id="Base_Column_List">
+        id, tenant_id, kb_id, owner_id, title, file_name, file_type, file_size, storage_path, bucket,
+        object_etag, content_hash, status, security_level, chunk_count, char_count, attempts, error_message,
+        indexed_at, cite_count, neg_count, last_cited_at, version_group_id, version_no, superseded_by, expire_at,
+        created_at, updated_at, deleted
+    </sql>
+
+    <select id="sumChunks" resultType="long">
+        SELECT COALESCE(SUM(chunk_count), 0) FROM kb_document WHERE deleted = 0
+    </select>
+
+
+
+    <!--
+      条件更新保证不会把已经 READY / FAILED 的文档改回来（例如重复投递的旧消息晚到）。
+      updated_at 同时刷新，用户手动重试时据此判断 PROCESSING 是否已经卡住。
+    -->
+    <update id="markProcessing">
+        UPDATE kb_document
+        SET status = 'PROCESSING', updated_at = NOW()
+        WHERE id = #{id} AND deleted = 0 AND status = 'PENDING'
+    </update>
+
+
+    <!--
+      引用质量指标累加。计数用 MAX(0, ...) 保证不会因重复投递的撤销事件变成负数。
+      last_cited_at 传 null 时不覆盖原值（撤销事件不应该刷新"最近被引用时间"）。
+    -->
+    <update id="addQualityStats">
+        UPDATE kb_document
+        SET cite_count = GREATEST(0, cite_count + #{citeDelta}),
+            neg_count  = GREATEST(0, neg_count + #{negDelta}),
+            <!-- 只前进不后退：重试或乱序刷库时，较早的时间戳不会覆盖较新的 -->
+            last_cited_at = CASE
+                WHEN #{lastCitedAt} IS NULL THEN last_cited_at
+                WHEN last_cited_at IS NULL OR #{lastCitedAt} > last_cited_at THEN #{lastCitedAt}
+                ELSE last_cited_at END
+        WHERE id = #{id} AND deleted = 0
+    </update>
+
+    <!-- 差评率 = 差评次数 / 被引用次数；只统计被引用过的文档，避免把无人问津的文档排进"质量榜" -->
+    <select id="qualityRanking" resultType="com.zhiwei.agent.knowledge.entity.KbDocument">
+        SELECT <include refid="Base_Column_List"/>
+        FROM kb_document
+        WHERE deleted = 0 AND status = 'READY' AND cite_count > 0
+        ORDER BY neg_count DESC, cite_count DESC, last_cited_at DESC
+        LIMIT #{limit}
+    </select>
+    <!--
+      动态条件分页（用户端、运营端共用）。<where> 会自动去掉第一个多余的 AND；
+      关键词用 CONCAT 拼通配符，参数仍是预编译绑定。
+      scope 是运营端的数据权限：只看所属部门在范围内的知识库里的文档，以及自己上传的文档。
+      levelCap 是读者的可见密级：密级更高的文档不出现在列表里（自己上传的除外）；为 null 表示不限（系统调用）。
+      租户条件由拦截器分别追加到 d 与 kb。
+    -->
+    <select id="pageDocuments" resultType="com.zhiwei.agent.knowledge.entity.KbDocument">
+        SELECT d.id, d.tenant_id, d.kb_id, d.owner_id, d.title, d.file_name, d.file_type, d.file_size,
+               d.storage_path, d.bucket, d.object_etag, d.content_hash, d.status, d.security_level,
+               d.chunk_count, d.char_count,
+               d.attempts, d.error_message, d.indexed_at, d.cite_count, d.neg_count, d.last_cited_at,
+               d.version_group_id, d.version_no, d.superseded_by, d.expire_at,
+               d.created_at, d.updated_at, d.deleted
+        FROM kb_document d
+        LEFT JOIN knowledge_base kb ON kb.id = d.kb_id AND kb.deleted = 0
+        <where>
+            d.deleted = 0
+            <if test="ownerId != null">AND d.owner_id = #{ownerId}</if>
+            <if test="kbId != null">AND d.kb_id = #{kbId}</if>
+            <if test="kbIds != null">
+                AND d.kb_id IN
+                <foreach collection="kbIds" item="kid" open="(" separator="," close=")">#{kid}</foreach>
+            </if>
+            <if test="status != null and status != ''">AND d.status = #{status}</if>
+            <!-- 被新版本取代的旧版本默认不出现在列表里（可通过版本历史查看，或显式按 SUPERSEDED 筛选） -->
+            <if test="status == null or status == ''">AND d.status <![CDATA[<>]]> 'SUPERSEDED'</if>
+            <if test="keyword != null and keyword != ''">AND d.title LIKE CONCAT('%', #{keyword}, '%')</if>
+            <if test="levelCap != null">
+                AND (d.security_level <![CDATA[<=]]> #{levelCap} OR d.owner_id = #{viewerId})
+            </if>
+            <if test="scope != null and !scope.all">
+                AND (d.owner_id = #{scope.userId}
+                <if test="scope.deptIds.size() > 0">
+                    OR kb.dept_id IN
+                    <foreach collection="scope.deptIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+                </if>
+                )
+            </if>
+        </where>
+        ORDER BY d.created_at DESC
+    </select>
+
+
+
+
+    <!-- ================= 解析状态流转：带条件的原子更新 =================
+         都只更新状态相关的列，不像 updateById 那样把回调开始时读到的整行写回去——
+         解析期间管理员调整过的密级、有效期不会被覆盖；条件不满足（重复回调、已被取代）时影响 0 行，调用方据此跳过后续步骤 -->
+
+    <!-- 解析成功：只有尚未可检索、未被取代的文档能被标记，并发的重复回调只有一个成功 -->
+    <update id="markReady">
+        UPDATE kb_document
+        SET status = 'READY', chunk_count = #{chunkCount}, char_count = #{charCount},
+            error_message = NULL, indexed_at = NOW()
+        WHERE id = #{id} AND deleted = 0 AND status NOT IN ('READY', 'SUPERSEDED')
+    </update>
+
+    <!-- 已标记可检索但全文索引写入失败：回退为失败，用户可以手动重试 -->
+    <update id="markIndexFailed">
+        UPDATE kb_document SET status = 'FAILED', error_message = #{error}
+        WHERE id = #{id} AND deleted = 0 AND status = 'READY'
+    </update>
+
+    <!-- 解析失败一次：失败次数 +1，未到上限回到 PENDING，否则 FAILED。
+         以"回调时读到的失败次数"做 CAS，重复的失败回调不会把次数加两次。
+         注意 SET 从左到右求值：status 必须写在 attempts 之前，否则读到的是已经 +1 的值 -->
+    <update id="recordIngestFailure">
+        UPDATE kb_document
+        SET status = IF(attempts + 1 >= #{maxAttempts}, 'FAILED', 'PENDING'),
+            error_message = #{error},
+            attempts = attempts + 1
+        WHERE id = #{id} AND deleted = 0 AND attempts = #{expectedAttempts}
+          AND status NOT IN ('READY', 'SUPERSEDED')
+    </update>
+
+    <!-- 死信兜底：已经可检索、已被取代或已经是失败的文档不动（避免重复通知） -->
+    <update id="markDeadLetter">
+        UPDATE kb_document SET status = 'FAILED', attempts = #{maxAttempts}, error_message = #{error}
+        WHERE id = #{id} AND deleted = 0 AND status NOT IN ('READY', 'SUPERSEDED', 'FAILED')
+    </update>
+
+    <!-- 手动重试：以读到的状态做 CAS；解析中且未超时的文档不允许重试（避免同一文档并发解析） -->
+    <update id="resetForRetry">
+        UPDATE kb_document SET status = 'PENDING', attempts = 0, error_message = NULL
+        WHERE id = #{id} AND deleted = 0 AND status = #{expectedStatus}
+          AND (status <![CDATA[<>]]> 'PROCESSING' OR updated_at <![CDATA[<]]> #{staleBefore})
+    </update>
+
+    <!-- 删除知识库前的当前读：在已持有知识库行锁的事务里统计在用文档，
+         FOR UPDATE 读的是最新已提交数据（而不是事务快照），不会漏掉刚提交的上传 -->
+    <select id="countLiveDocumentsForUpdate" resultType="long">
+        SELECT COUNT(*) FROM kb_document
+        WHERE kb_id = #{kbId} AND deleted = 0 AND status <![CDATA[<>]]> 'SUPERSEDED'
+        FOR UPDATE
+    </select>
+
+    <!-- 版本组里最大的版本号，包含已删除的记录：版本号只增不减，软删除的 v2 不会与新上传的版本重号 -->
+    <select id="selectMaxVersionNo" resultType="int">
+        SELECT COALESCE(MAX(version_no), 0) FROM kb_document WHERE version_group_id = #{groupId}
+    </select>
+
+    <!-- 检索库对账：给定 ID 中仍在用的文档（未删除、未被取代）。删除与取代是终态，不在结果里的向量可以安全清理 -->
+    <select id="selectLiveIds" resultType="java.lang.Long">
+        SELECT id FROM kb_document
+        WHERE deleted = 0 AND status <![CDATA[<>]]> 'SUPERSEDED' AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
+</mapper>
